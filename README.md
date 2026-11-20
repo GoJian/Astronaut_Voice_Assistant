@@ -31,7 +31,7 @@ See [docs/architecture.md](docs/architecture.md) for the design and [docs/resear
 
 | # | Milestone | Status |
 |---|---|---|
-| 0 | Local voice loop on one DGX Spark, with per-turn latency measurement | **in progress** |
+| 0 | Local voice loop with per-turn latency measurement, a web UI, and a documented client interface | **working in automated tests** (median 650 ms end of speech → reply); first live browser session pending |
 | 1 | Mission core: one fictional procedure, simulated telemetry, text UI, tests | planned |
 | 2 | Connect L1 to L0: tool calls and verified readouts | planned |
 | 3 | Deliberation layer and a simulated ground link with delay | planned |
@@ -46,28 +46,43 @@ See [docs/architecture.md](docs/architecture.md) for the design and [docs/resear
 | Voice activity / end of turn | Silero VAD + Smart Turn v3 (Pipecat default) | host venv |
 | Speech recognition | `nvidia/nemotron-speech-streaming-en-0.6b`, cache-aware streaming (160 ms chunks) | `choana-asr` container |
 | Language model | `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4` on vLLM 0.27.1, DSpark speculative decoding, reasoning off | `choana-llm` container |
-| Speech synthesis | `nvidia/magpie_tts_multilingual_357m`, chunked streaming | `choana-tts` container |
+| Speech synthesis | `nvidia/magpie_tts_multilingual_357m`, frame-level streaming (~130 ms to first audio) | `choana-tts` container |
 
-### Run it (DGX Spark)
+### Run it
+
+Model services, split across two Sparks so the LLM and TTS don't compete for a GPU (see [docs/lab-notebook.md](docs/lab-notebook.md), F8):
 
 ```bash
-# On the Spark, from the repo root
-docker compose -f deploy/spark/compose.yaml up -d --build   # LLM takes ~5 min to load
-python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
-.venv/bin/python -m choana.voice.bot -t webrtc
-
-# On your laptop: browsers grant the microphone only to localhost or HTTPS pages
-ssh -L 7860:localhost:7860 <spark-host>
-open http://localhost:7860/client
+jspark1$ docker compose -f deploy/spark/compose.yaml --profile llm up -d      # LLM, ~2–5 min to load
+jspark2$ docker compose -f deploy/spark/compose.yaml --profile speech up -d   # ASR + TTS
+# (one node: --profile llm --profile speech)
 ```
 
-Per-turn latency is appended to `logs/latency.jsonl`; see [docs/lab-notebook.md](docs/lab-notebook.md) for measured results.
+Gateway and web UI on jspark1 (`.env` points it at the speech node):
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
+printf "CHOANA_ASR_URL=ws://10.10.12.2:8080\nCHOANA_TTS_URL=http://10.10.12.2:8001\n" > .env
+scripts/bot.sh start gateway               # serves web/dist (build it on a machine with Node: scripts/build_web.sh <spark>)
+```
+
+On your laptop (browsers grant microphone access only to localhost or HTTPS pages):
+
+```bash
+ssh -L 7860:localhost:7860 jspark1.echo-tint.ts.net
+open http://localhost:7860
+```
+
+Checks: `pytest -q` (unit), `scripts/webrtc_smoke.py --wav <question.wav>` (the full client contract over WebRTC), and `scripts/bot.sh start eval && pipecat eval run evals/m0_smoke.yaml -v` (spoken scenarios). Per-turn latency is appended to `logs/latency.jsonl` and shown live in the UI; see [docs/lab-notebook.md](docs/lab-notebook.md) for results and [docs/interface.md](docs/interface.md) for the client contract.
 
 ## Repository layout
 
 ```
-src/choana/voice/   L1 conversation layer (Pipecat bot, STT/TTS clients, latency observer)
-speech_server/      ASR and TTS servers that run in the NeMo container
+src/choana/voice/   L1 conversation layer (Pipecat pipeline, STT/TTS clients, latency observer)
+src/choana/server/  Choana gateway: web UI, WebRTC signaling, service status
+web/                web client (TypeScript, Vite, Pipecat client SDK)
+speech_server/      streaming ASR and TTS servers that run in the NeMo container
+evals/              spoken scenarios for the Pipecat eval harness
 deploy/spark/       Docker Compose for the model services
 docs/               architecture, research plan, lab notebook
 tests/              unit tests

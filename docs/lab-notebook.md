@@ -66,3 +66,60 @@ Scenario results by run: 1/4 and 3/4 (harness configuration errors, F5; the long
 3. **Independent STOP/MUTE** that bypasses the LLM, with stop-to-silence latency measured.
 4. **Move the judge to a different model** (an L2 candidate on Spark 2) before reporting judged results.
 5. Then Milestone 1: the deterministic mission core.
+
+---
+
+## 2026-11-19 (evening): streaming TTS, GPU contention, and the web interface
+
+### Changes
+
+1. **Frame-level streaming for Magpie** (`speech_server/magpie_stream.py`). One NeMo method, `embed_audio_tokens`, which the generation loop calls once per step with every code generated so far, is wrapped so new codec frames can be decoded in windows while generation continues. The whole sentence goes to Magpie in one call, which gives better prosody than clause chunks. Closing the request aborts generation at the next step.
+2. **Early first clause** (`src/choana/voice/text_aggregation.py`). Pipecat's sentence aggregator now also releases the *first* clause of each reply once it has at least 24 characters, so TTS does not wait for the LLM to finish a long first sentence.
+3. **Speech services moved to jspark2.** The LLM stays on jspark1; ASR and TTS are reached over the direct QSFP link (`10.10.12.2`, ~0.7 ms ping).
+4. **Choana gateway and web UI** (`src/choana/server`, `web/`; contract in [interface.md](interface.md)).
+
+### Measurements
+
+**Magpie streaming, decoder context sweep.** Fixed codes (112 frames), windowed decode compared with one full decode:
+
+| left context (frames) | right context | SNR vs full decode |
+|---|---|---|
+| 6 | 3 / 6 / 12 | 11.3 / 12.7 / 12.7 dB |
+| 12 | 3 / 6 / 12 | 20.5 / 22.7 / 22.7 dB |
+| **24** | **3** / 6 / 12 | **74.1** / 77.6 / 92.0 dB |
+| 48 | 3 / 6 / 12 | 64.1 / 64.1 / 64.3 dB |
+
+The codec decoder needs about 24 frames (~1.1 s) of left context to reproduce a full decode; with it, the streamed audio is effectively identical (64–84 dB on four test sentences). A crossfade at window boundaries made no improvement (78.4 dB without, 77.6 dB with 256 samples), so it is off. A codec decode costs ~21 ms whatever the window size (4–16 frames), so later windows are larger (8 frames).
+
+**Streaming TTS alone** (GPU otherwise idle, four sentences of 10–150 characters): first audio **130–152 ms regardless of length**, 2.4–2.7× faster than real time, and cancellation takes effect at the next decoder step (probe: cancel set on the second emitted window; the request ended 282–303 ms after it started, with nothing generated after the cancel). Over HTTP: 129–167 ms (previously 304–860 ms, chunked).
+
+**End-to-end, eval harness** (server-side, ms from the end of the user's speech to the bot starting to speak):
+
+| Configuration | turns | median | p90 | max | first LLM token → audio, median |
+|---|---|---|---|---|---|
+| M0 baseline: one node, chunked TTS | 24 | 1361 | 1723 | 3268 | 962 |
+| + frame-level streaming TTS | 8 | 796 | 1263 | 1335 | 376 |
+| + early first clause | 8 | 749 | 985 | 1163 | 352 |
+| **+ ASR/TTS on jspark2 (two nodes)** | 28 | **650** | **746** | **934** | 273 |
+
+About 380 ms of the current 650 ms comes before the first LLM token: the 200 ms VAD stop window, ~20–45 ms ASR finalize, ~15–50 ms end-of-turn decision, and ~140 ms to the LLM's first token. The remaining ~270 ms covers the first clause of the reply plus ~130 ms of TTS.
+
+### Findings
+
+- **F8. GPU contention costs more than a network hop.** On one node, the *first* TTS request of each reply took 190–690 ms to first audio, because the LLM was still generating the rest of the reply on the same GPU; later sentences took 123–130 ms. Moving ASR/TTS to a second Spark over the direct link (~2 ms HTTP round trip) cut the p90 from 985 to 746 ms. This reverses an assumption in architecture.md ("the voice loop must not cross the network"), which has been updated.
+- **F9. Self-judging is unreliable on refusals.** The judge (the same model as the bot) rejected correct "I don't have verified data" answers four times, with phrasing both negative and positive, once while its own explanation said the answer satisfied the criterion. The grounding turn now uses two deterministic regex checks (no pressure value or unit; refusal language present). LLM judging is kept only for open-ended turns until the judge runs on a different model.
+- **F10. A word duplicated across a VAD split.** When the VAD split "…spacewalk, I | I was wondering" inside a weak word, the tail of "I" reached both segments and was transcribed twice. Fixed in the STT client with `dedupe_boundary` (drops a repeated boundary word when segments are under 1.5 s apart), with tests. This rare case could drop a deliberate repetition at a segment boundary.
+- **F11. Vocative-only turns.** "Hey Choana… what is the tallest mountain on Mars?" with a natural pause: Smart Turn closed the turn after "Hey Choana.", the bot said "Hey there.", and the question then arrived as a barge-in and was answered. This is natural but not ideal; candidate fix: treat an utterance that is only an address term as incomplete, or answer it with a short backchannel.
+- **F12. Latency observer bugs fixed** (with tests): (a) audio still draining from an interrupted reply was counted as the next turn's `tts_first`; (b) after a mid-turn pause, `stt_final` was measured from the first segment. V2V (`bot_speaking`) values recorded earlier are unaffected, but `stt_final` for the pause turn in the morning entry is from the first segment.
+- **F2, again.** The model said "thirty-eight hundred thousand kilometers" for the Earth–Moon distance once more (run "stream-tts", turn 2): two occurrences so far.
+
+### Interface verification
+
+`scripts/webrtc_smoke.py` (a Python WebRTC client, no browser) against the gateway on jspark1, with speech on jspark2. It passed 10/10 checks in each of three runs: bot-ready, `choana-session`, spoken greeting, spoken turn (final transcript, bot output, `choana-latency` at 557–595 ms, reply audio), typed turn, **STOP → bot-stopped-speaking in 4–9 ms** (server events seen by the client; audio already buffered in WebRTC is muted locally by the UI), and a voice switch. Not yet tested: the web UI in a real browser with a person speaking, and latency at the listener's ear (the UI now measures that).
+
+### Next steps
+
+1. A live session in the web UI from the Mac; record the browser-measured end-of-speech → audio latency next to the server's.
+2. F11 (vocative-only turns) and push-to-talk end-of-turn: on release, end the turn at once rather than waiting for the VAD and Smart Turn.
+3. Move the eval judge to a different model on jspark3.
+4. Milestone 1: the mission core (L0).

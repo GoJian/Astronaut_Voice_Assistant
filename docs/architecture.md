@@ -72,14 +72,16 @@ Open full-duplex models matured in 2026 (NVIDIA NemotronLabs VoiceChat with tool
 
 ## Hardware allocation
 
+*Revised 2026-11-19 after measurement (lab notebook F8).*
+
 | Node | Role | Why |
 |---|---|---|
-| Spark 1 | All of L1, plus L0 | The voice loop must not cross the network between stages; L0 is small |
-| Spark 2 | L2 deliberation model and retrieval index | Large-model latency is acceptable off the critical path |
-| Spark 3 | Research lane and evaluation replay | Keeps experiments from disturbing the baseline |
+| Spark 1 | L1 LLM (conversation model), the Choana gateway, and later L0 | The LLM gets the GPU to itself |
+| Spark 2 | L1 speech: streaming ASR and TTS | On a shared GPU, TTS waits for the LLM's ongoing generation (190–690 ms added to first audio). The direct QSFP link costs ~2 ms per request. |
+| Spark 3 | L2 deliberation model, the eval judge, and the research lane | Large-model and experimental work off the critical path |
 | Macs / Pis | Crew display, simulated Mission Control, remote audio endpoints | — |
 
-We do not split the voice loop's models across nodes (tensor or pipeline parallelism). It adds network delay to every turn, and three-node clustering still depends on community tooling.
+We still do not split one model across nodes (tensor or pipeline parallelism): that adds network delay to every token. Splitting *stages* across nodes is different: one network hop per request, not per token, and it removes GPU contention between stages.
 
 ## Milestone 0 component choices (to be measured, not assumed)
 
@@ -88,6 +90,6 @@ We do not split the voice loop's models across nodes (tensor or pipeline paralle
 | VAD / end of turn | Silero + Smart Turn v3 (Pipecat defaults) | Tune or replace after measuring false turn ends |
 | ASR | Nemotron Speech Streaming EN 0.6B, 160 ms chunks | Nemotron 3.5 ASR streaming (multilingual), Parakeet |
 | LLM | Nemotron 3.5 Lightning 30B-A3B NVFP4, reasoning off | Qwen-class 30B MoE; a larger model in L2 |
-| TTS | Magpie 357M, chunked streaming | Kokoro (CPU fallback), CSM-1B (fine-tune study), Kyutai TTS |
+| TTS | Magpie 357M, frame-level streaming (~130 ms to first audio) | Kokoro (CPU fallback), CSM-1B (fine-tune study), Kyutai TTS |
 
 Measured results are recorded in [lab-notebook.md](lab-notebook.md).

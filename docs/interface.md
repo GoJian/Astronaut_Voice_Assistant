@@ -1,0 +1,60 @@
+# Choana client interface
+
+Every Choana client (the web UI in `web/` now, native apps later) talks to the **Choana gateway** (`python -m choana.server`) through one contract:
+
+1. **HTTP** for signaling, status, and configuration.
+2. **WebRTC** for audio in both directions, and for a data channel carrying [RTVI](https://docs.pipecat.ai/client/introduction) messages (protocol 2.3.0, label `rtvi-ai`).
+
+Pipecat publishes RTVI client SDKs for the web (`@pipecat-ai/client-js` with `@pipecat-ai/small-webrtc-transport`), iOS, Android, and React Native, so a native app can reuse the same transport and add Choana's messages below.
+
+`scripts/webrtc_smoke.py` exercises this whole contract from Python with no browser. Run it after any change to the gateway or the bot.
+
+## HTTP
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/api/offer` | WebRTC offer. Body `{sdp, type, pc_id?, restart_pc?, request_data?}` returns `{sdp, type, pc_id}`. A new `pc_id` starts a voice session. `request_data` may hold `{voice, greet}`. |
+| `PATCH` | `/api/offer` | Trickle ICE: `{pc_id, candidates: [{candidate, sdp_mid, sdp_mline_index}]}` |
+| `GET` | `/api/status` | `{services: {llm, asr, tts: {ok, ms, url}}, sessions: {active, max}, llm_model}` |
+| `GET` | `/api/config` | `{voices, default_voice, llm_model, tts_engine}` |
+| `GET` | `/` | the web UI (static files from `web/dist`) |
+
+`POST /api/offer` returns **429** when `CHOANA_MAX_SESSIONS` sessions (default 2) are already active. The speech servers handle one utterance at a time, so more concurrent sessions would queue each other.
+
+## Data channel (RTVI)
+
+Clients send `ping…` strings about once a second as keepalive, and JSON messages of the form `{"label": "rtvi-ai", "type": …, "id": …, "data": …}`.
+
+### Client → bot
+
+| `type` | `data` | Effect |
+|---|---|---|
+| `client-ready` | `{version: "2.3.0", about: {...}}` | Required first. The bot answers `bot-ready`, then `choana-session`. |
+| `send-text` | `{content, options: {run_immediately: true}}` | Typed input, answered like speech (spoken reply). |
+| `client-message` | `{t: "stop"}` | **STOP.** Interrupts the bot immediately. Handled by the pipeline, not the LLM. Clients should also mute their own playback at once, since WebRTC may still hold a few hundred milliseconds of buffered audio. |
+| `client-message` | `{t: "set-voice", d: {voice}}` | Switches the voice for later utterances. Confirmed with `choana-voice`. |
+| `disconnect-bot` | | Ends the session. |
+
+### Bot → client (standard RTVI, as used by the web UI)
+
+`bot-ready`, `user-started-speaking`, `user-stopped-speaking`, `user-transcription` (`{text, final}`), `bot-llm-started`, `bot-output` (sentences: `{text, output_type: "sentence", spoken_status}`), `bot-started-speaking`, `bot-stopped-speaking`, `bot-interrupted`, `metrics`, `error`.
+
+### Bot → client (Choana `server-message`s)
+
+| `data.type` | Fields | When |
+|---|---|---|
+| `choana-session` | `session_id, voice, voices, llm_model` | once, after `client-ready` |
+| `choana-latency` | `turn, user_text, vad_stop_ms, stt_final_ms, turn_end_ms, llm_first_ms, tts_first_ms, bot_speaking_ms, interrupted_before_reply` | after each turn, when the bot starts speaking. Times are ms after the estimated end of the user's speech, measured on the server. |
+| `choana-voice` | `voice` | after `set-voice` |
+
+Reserved for Milestone 2: `choana-readout`, a **verified readout** from the mission core, with `{provenance_id, template_id, text, values}`. Clients must render it differently from model speech. The web UI already shows a `MODEL` badge on everything the LLM says, and has a `VERIFIED` style ready.
+
+## Input modes
+
+- **Hands-free:** the microphone stays open. Silero VAD plus Smart Turn decide when the user has finished.
+- **Push-to-talk:** the client enables its microphone only while the talk control is held. The server sees silence otherwise, so no extra protocol is needed.
+- **Text:** `send-text`. It works with the microphone muted or absent.
+
+## Security
+
+The gateway has no authentication and binds to `127.0.0.1` by default. Reach it through an SSH tunnel (`ssh -L 7860:localhost:7860 <spark>`) or, on a private tailnet, with `--host 0.0.0.0` behind Tailscale's HTTPS (`tailscale serve`). Browsers allow microphone access only on `localhost` or HTTPS pages. Never expose the gateway or the model services publicly.

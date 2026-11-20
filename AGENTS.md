@@ -10,26 +10,29 @@ Read [README.md](README.md), [docs/architecture.md](docs/architecture.md), and t
 - Full-duplex speech models stay out of the procedure path, and only call L0 through its tools. Do not expand agent privileges or send real messages without explicit authorization.
 - Keep confirmed facts, design recommendations, and open choices distinct. Never present the work as flight-ready, certified, or NASA-endorsed.
 
-## Current state (2026-11-19)
+## Current state (2026-11-19, evening)
 
-- **Milestone 0 (voice loop) works end to end on `jspark1`.** Streaming ASR → Nemotron 3.5 Lightning → Magpie TTS, over Pipecat 1.16. The `evals/m0_smoke.yaml` scenario passes 4/4 in the last two runs. Median server-side voice-to-voice latency is 1.36 s; TTS is about 70% of it. See the lab notebook.
-- No mission core yet; the system prompt tells the model it has no verified data.
-- Not yet tested with a live human over WebRTC from another machine.
+- **The voice loop works end to end across two Sparks.** The LLM runs on `jspark1`; streaming ASR and TTS run on `jspark2`, reached over the direct link at `10.10.12.2`. Median server-side voice-to-voice latency is 650 ms (p90 746 ms). `evals/m0_smoke.yaml` passes 4/4, and `scripts/webrtc_smoke.py` passes 10/10.
+- **TTS streams frame by frame** (`speech_server/magpie_stream.py`), with ~130 ms to first audio. Its key parameter, 24 frames of decoder left context, was measured; see the lab notebook.
+- **The Choana gateway (`python -m choana.server`) serves the web UI and WebRTC sessions.** The client contract is in `docs/interface.md`. STOP is a client message handled by the pipeline, not the LLM.
+- There is no mission core yet; the system prompt tells the model it has no verified data.
+- **Not yet done:** a live human session in a browser (the UI measures latency at the browser side).
 
 ## Environment
 
-- Cluster: `jspark1/2/3.echo-tint.ts.net` (Tailscale). Use the full hostnames: only those are in `~/.ssh/known_hosts` on the Mac. All three are DGX Spark (GB10, 121 GB); only `jspark1` is used so far.
-- The repo is edited on the Mac and synced with `rsync -az --exclude .git --exclude .venv --exclude __pycache__ --exclude logs ./ jspark1.echo-tint.ts.net:choana/`. On the Spark it lives in `~/choana`, with its venv at `~/choana/.venv`. `uv` is not installed; use the venv's pip.
-- Model services: `docker compose -f deploy/spark/compose.yaml up -d` (LLM :8000, ASR :8080, TTS :8001). Speech code is mounted into the containers, so after a code change run `docker restart choana-asr choana-tts`; rebuild only when the Dockerfile changes. The LLM takes about 2 minutes to start with a warm compile cache.
-- Bot: `scripts/bot.sh start [webrtc|eval] | stop | status | logs`. Do not use `pkill -f choana...` over SSH: it matches and kills your own SSH command.
-- Live test: on the Spark, `scripts/bot.sh start webrtc`; on the Mac, `ssh -L 7860:localhost:7860 jspark1.echo-tint.ts.net`, then open http://localhost:7860/client.
-- Tests: `.venv/bin/python -m pytest -q` on the Spark (the Mac has no pytest). Eval: `scripts/bot.sh start eval && .venv/bin/pipecat eval run evals/m0_smoke.yaml -v`.
+- Cluster: `jspark1/2/3.echo-tint.ts.net` (Tailscale). Use the full hostnames: only those are in `~/.ssh/known_hosts` on the Mac. Node-to-node SSH over the direct-link IPs is not trusted; don't change that.
+- Code is edited on the Mac and synced with `rsync -az --exclude .git --exclude .venv --exclude __pycache__ --exclude logs --exclude web/node_modules ./ <host>:choana/`. The repo lives in `~/choana` on jspark1 (venv `.venv`; `.env` points ASR/TTS at jspark2) and on jspark2 (speech containers only). `uv` is not installed; use the venv's pip.
+- Model services: `docker compose -f deploy/spark/compose.yaml --profile llm up -d` on jspark1 and `--profile speech` on jspark2. Speech code is mounted into the containers, so after a change run `docker restart choana-asr choana-tts` on jspark2. Rebuild only when the Dockerfile changes.
+- Gateway and bot: `scripts/bot.sh start [gateway|eval|webrtc] | stop | status | logs` on jspark1. `eval` and `gateway` both use port 7860, so run one at a time. Don't use `pkill -f choana...` over SSH; it kills your own command.
+- Web UI: Node.js exists only on the Mac. Run `scripts/build_web.sh jspark1.echo-tint.ts.net` to build and sync `web/dist`.
+- Live use: `ssh -L 7860:localhost:7860 jspark1.echo-tint.ts.net`, then open http://localhost:7860.
+- Tests on jspark1: `.venv/bin/python -m pytest -q`; `scripts/webrtc_smoke.py --wav tests/fixtures/question_mars.wav` (gateway running); eval: `scripts/bot.sh start eval && .venv/bin/pipecat eval run evals/m0_smoke.yaml -v`.
 
 ## Where to pick up
 
-1. Reduce TTS time to first audio (see lab notebook, "Next steps", item 1). Measure every change with the eval harness and `logs/latency.jsonl`, and record it in the lab notebook.
-2. Run a live WebRTC session from the Mac and measure client-side latency.
-3. Add an independent STOP/MUTE path.
-4. Milestone 1: the mission core (L0), text-first: one versioned fictional procedure, a state machine, synthetic telemetry with freshness, regression tests for stale data and unauthorized transitions, and an MCP tool surface.
+1. A live browser session; record browser-side latency next to the server's in the lab notebook.
+2. Turn-taking fixes: vocative-only turns (F11), and an immediate end of turn when push-to-talk is released.
+3. Move the eval judge to a different model on jspark3 (F9).
+4. Milestone 1: the mission core (L0), text-first. One versioned fictional procedure, a state machine, synthetic telemetry with freshness, regression tests for stale data and unauthorized transitions, an MCP tool surface, and `choana-readout` messages (reserved in `docs/interface.md`).
 
 Update this file and the lab notebook as work proceeds: record what ran, the commands used, observed results, and the next unfinished step.

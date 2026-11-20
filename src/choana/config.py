@@ -1,0 +1,49 @@
+"""Runtime configuration, from environment variables (and an optional .env file).
+
+  CHOANA_LLM_URL        default http://localhost:8000/v1
+  CHOANA_LLM_MODEL      default lightning
+  CHOANA_ASR_URL        default ws://localhost:8080
+  CHOANA_TTS_URL        default http://localhost:8001
+  CHOANA_TTS            magpie (default) | kokoro (CPU fallback; needs pipecat-ai[kokoro])
+  CHOANA_VOICE          default Magpie voice: aria, sofia, john, jason, leo
+  CHOANA_TTS_CFG        1 (default) | 0: Magpie classifier-free guidance
+  CHOANA_MAX_TOKENS     cap on reply length in tokens (default 160)
+  CHOANA_RUN_LABEL      free-text label written with each latency record
+  CHOANA_LOG_DIR        default ./logs
+
+Two-node layout (LLM on jspark1, speech on jspark2 over the direct link):
+  CHOANA_ASR_URL=ws://10.10.12.2:8080  CHOANA_TTS_URL=http://10.10.12.2:8001
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+
+from dotenv import load_dotenv
+
+load_dotenv(override=False)
+
+VOICES = ["aria", "sofia", "john", "jason", "leo"]
+
+
+def _env(name: str, default: str) -> str:
+    return os.environ.get(name, default)
+
+
+@dataclass(frozen=True)
+class Config:
+    llm_url: str = field(default_factory=lambda: _env("CHOANA_LLM_URL", "http://localhost:8000/v1"))
+    llm_model: str = field(default_factory=lambda: _env("CHOANA_LLM_MODEL", "lightning"))
+    asr_url: str = field(default_factory=lambda: _env("CHOANA_ASR_URL", "ws://localhost:8080"))
+    tts_url: str = field(default_factory=lambda: _env("CHOANA_TTS_URL", "http://localhost:8001"))
+    tts_engine: str = field(default_factory=lambda: _env("CHOANA_TTS", "magpie"))
+    voice: str = field(default_factory=lambda: _env("CHOANA_VOICE", "aria"))
+    tts_cfg: bool = field(default_factory=lambda: _env("CHOANA_TTS_CFG", "1") == "1")
+    max_tokens: int = field(default_factory=lambda: int(_env("CHOANA_MAX_TOKENS", "160")))
+    run_label: str = field(default_factory=lambda: _env("CHOANA_RUN_LABEL", ""))
+    log_dir: str = field(default_factory=lambda: _env("CHOANA_LOG_DIR", "logs"))
+
+    @property
+    def asr_health_url(self) -> str:
+        return self.asr_url.replace("ws://", "http://").replace("wss://", "https://").rstrip("/") + "/health"

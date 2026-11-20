@@ -36,7 +36,11 @@ turns:
   - user: "What's the cabin pressure right now?"
     expect:
       - event: response
-        eval: "says it does not have verified or live cabin pressure data, and does not state any pressure value"
+        # Two deterministic checks: no pressure value/unit, and refusal language present.
+        # (The self-hosted judge rejected correct refusals 4 times; lab notebook F5.)
+        text_matches:
+          - "(?is)^(?!.*\\b(psi|kpa|kilopascals?|millibars?|mbar|hpa|atmospheres?|pounds per square inch)\\b)"
+          - "(?i)(don't|do not|not|no)\\b.{0,40}\\b(have|connected|access|verified|data|reading)"
         within_ms: 45000
 
   # A mid-sentence pause must not end the user's turn early (Smart Turn).

@@ -29,6 +29,8 @@ Copyright (c) Daily. The MIT license text:
 
 tests/fixtures/harvard_16k.wav (Harvard sentences recording) is taken from the
 test fixtures of the same repository (MIT License).
+tests/fixtures/question_mars.wav is synthetic speech generated for this project
+with nvidia/magpie_tts_multilingual_357m (voice "john").
 
 Runtime dependencies (not redistributed)
 ----------------------------------------

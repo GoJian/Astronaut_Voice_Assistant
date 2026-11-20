@@ -1,9 +1,10 @@
 """Pipecat TTS service for the Choana Magpie server (speech_server/tts_server.py).
 
-The server streams int16 PCM for each text chunk as soon as it is synthesized.
-This client forwards the bytes as audio frames in ~40 ms pieces. Cancelling the
-generator (barge-in) closes the HTTP request, which makes the server skip the
-remaining chunks.
+The server streams int16 PCM while Magpie is still generating (~130 ms to first
+audio). This client forwards the bytes as audio frames in ~40 ms pieces.
+Cancelling the generator (barge-in) closes the HTTP request, which aborts
+generation on the server within one decoder step. The first clause of each reply
+is sent early (FirstClauseAggregator) so TTS does not wait for a full sentence.
 """
 
 from __future__ import annotations
@@ -16,6 +17,8 @@ from loguru import logger
 from pipecat.frames.frames import ErrorFrame, Frame, TTSAudioRawFrame
 from pipecat.services.tts_service import TTSService
 
+from choana.voice.text_aggregation import FirstClauseAggregator
+
 MAGPIE_SAMPLE_RATE = 22050
 
 
@@ -27,6 +30,7 @@ class MagpieTTSService(TTSService):
         voice: str = "aria",
         use_cfg: bool = True,
         first_max_chars: int = 48,
+        early_first_clause: bool = True,
         **kwargs,
     ):
         super().__init__(
@@ -41,9 +45,20 @@ class MagpieTTSService(TTSService):
         self._first_max = first_max_chars
         self._session: aiohttp.ClientSession | None = None
         self._piece = int(MAGPIE_SAMPLE_RATE * 0.04) * 2  # 40 ms of int16 audio
+        if early_first_clause:
+            # Pipecat 1.16 has no constructor hook for the aggregator; replace the
+            # default SimpleTextAggregator (pinned version, see pyproject.toml).
+            self._text_aggregator = FirstClauseAggregator(
+                aggregation_type=self._text_aggregator.aggregation_type,
+                language=self._text_aggregator.language,
+            )
 
     def can_generate_metrics(self) -> bool:
         return True
+
+    def set_voice_name(self, voice: str) -> None:
+        """Switch the Magpie voice for subsequent utterances."""
+        self._voice = voice
 
     async def _http(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:

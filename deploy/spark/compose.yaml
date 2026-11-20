@@ -1,7 +1,16 @@
-# Choana Milestone 0 model services on a single DGX Spark.
-#   docker compose -f deploy/spark/compose.yaml up -d      (from the repo root)
-# Ports: LLM 8000 (OpenAI-compatible), ASR 8080 (WebSocket), TTS 8001 (HTTP).
-# All three share the GB10's unified memory: LLM ~66 GB budget, ASR ~3 GB, TTS ~6 GB.
+# Choana model services for DGX Spark, split into two profiles:
+#   llm     vLLM, port 8000 (OpenAI-compatible)
+#   speech  ASR, port 8080 (WebSocket) and TTS, port 8001 (HTTP)
+#
+# Two nodes (recommended; the LLM and TTS otherwise compete for one GPU, see
+# docs/lab-notebook.md 2026-11-19 "GPU contention"):
+#   jspark1$ docker compose -f deploy/spark/compose.yaml --profile llm up -d
+#   jspark2$ docker compose -f deploy/spark/compose.yaml --profile speech up -d
+# One node:
+#   docker compose -f deploy/spark/compose.yaml --profile llm --profile speech up -d
+#
+# Services bind every interface (host networking) and have no authentication:
+# keep them on the private QSFP links / tailnet, never on a public network.
 name: choana
 
 x-gpu: &gpu
@@ -18,6 +27,7 @@ x-hf-cache: &hf-cache ${HOME}/.cache/huggingface:/root/.cache/huggingface
 services:
   llm:
     <<: *gpu
+    profiles: [llm]
     image: vllm/vllm-openai:v0.27.1
     container_name: choana-llm
     network_mode: host
@@ -51,6 +61,7 @@ services:
 
   asr:
     <<: *gpu
+    profiles: [speech]
     build: ../../speech_server
     image: choana-speech:dev
     container_name: choana-asr
@@ -64,6 +75,7 @@ services:
 
   tts:
     <<: *gpu
+    profiles: [speech]
     image: choana-speech:dev
     container_name: choana-tts
     network_mode: host

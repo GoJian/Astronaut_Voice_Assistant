@@ -29,6 +29,27 @@ from pipecat.services.stt_service import WebsocketSTTService
 from pipecat.utils.time import time_now_iso8601
 
 SAMPLE_RATE = 16000
+SEGMENT_GAP_SECS = 1.5  # segments closer than this belong to one stretch of speech
+
+
+def _norm(word: str) -> str:
+    return "".join(ch for ch in word.lower() if ch.isalnum() or ch == "'")
+
+
+def dedupe_boundary(prev: str, new: str) -> str:
+    """Drop a word duplicated across a VAD segment boundary.
+
+    When the VAD splits speech inside a weak word ("spacewalk, I | I was
+    wondering"), the word's tail reaches both the finalized first segment and the
+    next segment's pre-roll, and ASR transcribes it twice. If the new segment
+    starts with the word the previous one ended on, drop it from the new segment.
+    """
+    prev_words, new_words = prev.split(), new.split()
+    if not prev_words or len(new_words) < 2:
+        return new
+    if _norm(prev_words[-1]) and _norm(prev_words[-1]) == _norm(new_words[0]):
+        return " ".join(new_words[1:])
+    return new
 
 
 class NemotronSTTService(WebsocketSTTService):
@@ -41,6 +62,7 @@ class NemotronSTTService(WebsocketSTTService):
         self._speaking = False
         self._receive_task = None
         self.last_final_at: float | None = None  # wall clock, for latency accounting
+        self._last_final_text = ""
 
     def can_generate_metrics(self) -> bool:
         return True
@@ -128,8 +150,13 @@ class NemotronSTTService(WebsocketSTTService):
                 )
             elif kind == "final":
                 self.confirm_finalize()
-                self.last_final_at = time.time()
+                now = time.time()
                 text = msg.get("text", "").strip()
+                if self.last_final_at and now - self.last_final_at < SEGMENT_GAP_SECS:
+                    text = dedupe_boundary(self._last_final_text, text)
+                self.last_final_at = now
+                if text:
+                    self._last_final_text = text
                 logger.debug(f"{self}: final ({msg.get('finalize_ms')} ms): {text!r}")
                 if text:
                     await self._push_transcription_runs([(None, text)], finalized=True)

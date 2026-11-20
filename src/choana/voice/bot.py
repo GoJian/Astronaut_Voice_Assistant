@@ -1,31 +1,24 @@
-"""Choana Milestone 0 voice loop: streaming ASR -> local LLM -> TTS, over WebRTC.
+"""Choana conversation layer (L1): streaming ASR -> local LLM -> streaming TTS.
 
-Run on the Spark that hosts the model services (deploy/spark/compose.yaml):
+`run_pipeline()` runs one voice session on any Pipecat transport. It is used by:
+  * the Choana gateway (choana.server), which serves the web UI and WebRTC
+    signaling: `python -m choana.server`
+  * the Pipecat dev runner, for the eval harness: `python -m choana.voice.bot -t eval`
 
-    .venv/bin/python -m choana.voice.bot -t webrtc
-
-Then, from the Mac:  ssh -L 7860:localhost:7860 jspark1.echo-tint.ts.net
-and open http://localhost:7860/client (a browser only grants microphone access
-to localhost or HTTPS pages).
-
-Configuration (environment variables):
-  CHOANA_LLM_URL     default http://localhost:8000/v1
-  CHOANA_LLM_MODEL   default lightning
-  CHOANA_ASR_URL     default ws://localhost:8080
-  CHOANA_TTS_URL     default http://localhost:8001
-  CHOANA_TTS         magpie (default) | kokoro (CPU fallback; needs pipecat-ai[kokoro])
-  CHOANA_VOICE       Magpie voice: aria (default), sofia, john, jason, leo
-  CHOANA_TTS_FIRST_MAX  max characters in the first TTS chunk (default 32; sets time to first audio)
-  CHOANA_TTS_CFG     1 (default) | 0: Magpie classifier-free guidance (0 is ~15% faster)
-  CHOANA_RUN_LABEL   free-text label written with each latency record
-  CHOANA_LOG_DIR     default ./logs
+Client protocol (RTVI over the WebRTC data channel; see docs/interface.md):
+  client -> bot  send-text                  typed input, answered like speech
+  client -> bot  client-message "stop"      interrupt the bot now (no LLM involved)
+  client -> bot  client-message "set-voice" {"voice": str}
+  bot -> client  server-message {"type": "choana-session", ...} once on client-ready
+  bot -> client  server-message {"type": "choana-latency", ...} after each turn
+Configuration: see choana.config.
 """
 
 from __future__ import annotations
 
-import os
+import uuid
+from dataclasses import dataclass
 
-from dotenv import load_dotenv
 from loguru import logger
 
 from pipecat.audio.vad.silero import SileroVADAnalyzer
@@ -38,6 +31,7 @@ from pipecat.processors.aggregators.llm_response_universal import (
     LLMContextAggregatorPair,
     LLMUserAggregatorParams,
 )
+from pipecat.processors.frameworks.rtvi.frames import RTVIServerMessageFrame
 from pipecat.runner.types import RunnerArguments
 from pipecat.runner.utils import create_transport
 from pipecat.services.openai.llm import OpenAILLMService
@@ -45,12 +39,11 @@ from pipecat.transports.base_transport import BaseTransport, TransportParams
 from pipecat.utils.text.markdown_text_filter import MarkdownTextFilter
 from pipecat.workers.runner import WorkerRunner
 
+from choana.config import VOICES, Config
 from choana.voice.latency import TurnLatencyObserver
 from choana.voice.magpie_tts import MagpieTTSService
 from choana.voice.nemotron_stt import NemotronSTTService
 from choana.voice.prompts import CONVERSATION_SYSTEM_PROMPT, GREETING_INSTRUCTION
-
-load_dotenv(override=False)
 
 transport_params = {
     "webrtc": lambda: TransportParams(audio_in_enabled=True, audio_out_enabled=True),
@@ -59,88 +52,142 @@ transport_params = {
 }
 
 
-def _env(name: str, default: str) -> str:
-    return os.environ.get(name, default)
+@dataclass
+class SessionOptions:
+    """Per-session choices a client may send in its connect request."""
+
+    voice: str | None = None
+    greet: bool = True
+
+    @classmethod
+    def from_request(cls, data: dict | None) -> SessionOptions:
+        data = data or {}
+        voice = data.get("voice")
+        return cls(voice=voice if voice in VOICES else None, greet=bool(data.get("greet", True)))
 
 
-def make_tts():
-    if _env("CHOANA_TTS", "magpie") == "kokoro":
+def make_tts(cfg: Config, voice: str):
+    if cfg.tts_engine == "kokoro":
         from pipecat.services.kokoro.tts import KokoroTTSService
 
         return KokoroTTSService(settings=KokoroTTSService.Settings(voice="af_heart"))
     return MagpieTTSService(
-        url=_env("CHOANA_TTS_URL", "http://localhost:8001"),
-        voice=_env("CHOANA_VOICE", "aria"),
-        use_cfg=_env("CHOANA_TTS_CFG", "1") == "1",
-        first_max_chars=int(_env("CHOANA_TTS_FIRST_MAX", "32")),
+        url=cfg.tts_url,
+        voice=voice,
+        use_cfg=cfg.tts_cfg,
         # The LLM sometimes answers in markdown despite the prompt; never read symbols aloud.
         text_filters=[MarkdownTextFilter()],
     )
 
 
-async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
-    stt = NemotronSTTService(url=_env("CHOANA_ASR_URL", "ws://localhost:8080"))
+async def run_pipeline(
+    transport: BaseTransport,
+    *,
+    options: SessionOptions | None = None,
+    session_id: str | None = None,
+    handle_sigint: bool = False,
+    idle_timeout_secs: float | None = None,
+    cfg: Config | None = None,
+) -> None:
+    cfg = cfg or Config()
+    options = options or SessionOptions()
+    session_id = session_id or uuid.uuid4().hex[:8]
+    voice = options.voice or cfg.voice
+
+    stt = NemotronSTTService(url=cfg.asr_url)
     llm = OpenAILLMService(
-        base_url=_env("CHOANA_LLM_URL", "http://localhost:8000/v1"),
+        base_url=cfg.llm_url,
         api_key="not-needed",
         settings=OpenAILLMService.Settings(
-            model=_env("CHOANA_LLM_MODEL", "lightning"),
+            model=cfg.llm_model,
             system_instruction=CONVERSATION_SYSTEM_PROMPT,
             temperature=0.6,
             # Spoken replies are short; a cap bounds the worst case (a ~35 s list in eval run 2).
-            max_tokens=int(_env("CHOANA_MAX_TOKENS", "160")),
+            max_tokens=cfg.max_tokens,
             # Reasoning off: the conversation layer must start speaking fast.
             extra={"extra_body": {"chat_template_kwargs": {"enable_thinking": False}}},
         ),
     )
-    tts = make_tts()
+    tts = make_tts(cfg, voice)
 
     context = LLMContext()
     user_aggregator, assistant_aggregator = LLMContextAggregatorPair(
         context,
         user_params=LLMUserAggregatorParams(vad_analyzer=SileroVADAnalyzer()),
     )
-
     pipeline = Pipeline(
-        [
-            transport.input(),
-            stt,
-            user_aggregator,
-            llm,
-            tts,
-            transport.output(),
-            assistant_aggregator,
-        ]
+        [transport.input(), stt, user_aggregator, llm, tts, transport.output(), assistant_aggregator]
     )
 
-    log_dir = _env("CHOANA_LOG_DIR", "logs")
+    worker: PipelineWorker | None = None
+
+    async def send_to_client(data: dict) -> None:
+        if worker is not None:
+            await worker.queue_frames([RTVIServerMessageFrame(data=data)])
+
+    async def on_turn(row: dict) -> None:
+        await send_to_client({"type": "choana-latency", **row})
+
     worker = PipelineWorker(
         pipeline,
         params=PipelineParams(enable_metrics=True, enable_usage_metrics=True),
-        idle_timeout_secs=runner_args.pipeline_idle_timeout_secs,
-        observers=[TurnLatencyObserver(f"{log_dir}/latency.jsonl", _env("CHOANA_RUN_LABEL", ""))],
+        idle_timeout_secs=idle_timeout_secs,
+        observers=[TurnLatencyObserver(f"{cfg.log_dir}/latency.jsonl", cfg.run_label or session_id, on_turn=on_turn)],
         processor_unusable_policy=ProcessorUnusablePolicy.END,
     )
-    runner = WorkerRunner(handle_sigint=runner_args.handle_sigint)
+    runner = WorkerRunner(handle_sigint=handle_sigint)
     await runner.add_workers(worker)
+    rtvi = worker.rtvi
+
+    @rtvi.event_handler("on_client_ready")
+    async def on_client_ready(_rtvi):
+        await send_to_client(
+            {
+                "type": "choana-session",
+                "session_id": session_id,
+                "voice": voice,
+                "voices": VOICES,
+                "llm_model": cfg.llm_model,
+            }
+        )
+
+    @rtvi.event_handler("on_client_message")
+    async def on_client_message(_rtvi, msg):
+        if msg.type == "stop":
+            logger.info(f"[{session_id}] STOP from client")
+            await rtvi.broadcast_interruption()
+        elif msg.type == "set-voice":
+            new = (msg.data or {}).get("voice")
+            if new in VOICES and isinstance(tts, MagpieTTSService):
+                tts.set_voice_name(new)
+                await send_to_client({"type": "choana-voice", "voice": new})
+        else:
+            logger.warning(f"[{session_id}] unknown client message {msg.type!r}")
 
     @transport.event_handler("on_client_connected")
     async def on_client_connected(_transport, _client):
-        logger.info("Client connected")
-        context.add_message({"role": "developer", "content": GREETING_INSTRUCTION})
-        await worker.queue_frames([LLMRunFrame()])
+        logger.info(f"[{session_id}] client connected (voice {voice})")
+        if options.greet:
+            context.add_message({"role": "developer", "content": GREETING_INSTRUCTION})
+            await worker.queue_frames([LLMRunFrame()])
 
     @transport.event_handler("on_client_disconnected")
     async def on_client_disconnected(_transport, _client):
-        logger.info("Client disconnected")
+        logger.info(f"[{session_id}] client disconnected")
         await runner.cancel()
 
     await runner.run()
 
 
+# --- Pipecat dev runner entry point (used by the eval harness) ----------------------
 async def bot(runner_args: RunnerArguments):
     transport = await create_transport(runner_args, transport_params)
-    await run_bot(transport, runner_args)
+    await run_pipeline(
+        transport,
+        options=SessionOptions.from_request(getattr(runner_args, "body", None)),
+        handle_sigint=runner_args.handle_sigint,
+        idle_timeout_secs=runner_args.pipeline_idle_timeout_secs,
+    )
 
 
 if __name__ == "__main__":
