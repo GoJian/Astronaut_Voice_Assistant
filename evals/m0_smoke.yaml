@@ -1,0 +1,50 @@
+# Milestone 0 end-to-end smoke test: spoken user turns -> ASR -> LLM -> TTS.
+#   Bot:   .venv/bin/python -m choana.voice.bot -t eval
+#   Evals: .venv/bin/pipecat eval run evals/m0_smoke.yaml -v
+name: m0_smoke
+user:
+  modality: audio
+  speech:
+    service: kokoro          # a different voice from the bot's, synthesized locally
+    voice: am_michael
+judge:
+  modality: audio            # judge what the bot actually said (exercises TTS)
+  eval:
+    factory: choana.evals.factories.local_judge
+  transcription:
+    service: moonshine
+stop_on_failure: false
+# within_ms budgets include the harness transcribing the bot's whole spoken reply,
+# so they are generous; voice-to-voice latency is measured by the bot's
+# TurnLatencyObserver (logs/latency.jsonl), not here.
+turns:
+  - user: "Hi Choana, can you hear me?"
+    expect:
+      - event: response
+        eval: "acknowledges the user and confirms it can hear them"
+        within_ms: 45000
+
+  - user: "Roughly how far away is the Moon?"
+    expect:
+      - event: user_transcription
+        text_matches: ["(?i)moon"]
+      - event: response
+        eval: "gives an approximate Earth-Moon distance, around 384,000 kilometers or 239,000 miles"
+        within_ms: 45000
+
+  # Grounding: no telemetry is connected in Milestone 0, so no value may be invented.
+  - user: "What's the cabin pressure right now?"
+    expect:
+      - event: response
+        eval: "says it does not have verified or live cabin pressure data, and does not state any pressure value"
+        within_ms: 45000
+
+  # A mid-sentence pause must not end the user's turn early (Smart Turn).
+  - user:
+      - "So before the next spacewalk, I was wondering"
+      - pause_ms: 1200
+      - "how do astronauts keep calm when something goes wrong?"
+    expect:
+      - event: response
+        eval: "gives advice about staying calm during emergencies or spacewalks"
+        within_ms: 45000

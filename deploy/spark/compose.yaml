@@ -1,0 +1,75 @@
+# Choana Milestone 0 model services on a single DGX Spark.
+#   docker compose -f deploy/spark/compose.yaml up -d      (from the repo root)
+# Ports: LLM 8000 (OpenAI-compatible), ASR 8080 (WebSocket), TTS 8001 (HTTP).
+# All three share the GB10's unified memory: LLM ~66 GB budget, ASR ~3 GB, TTS ~6 GB.
+name: choana
+
+x-gpu: &gpu
+  deploy:
+    resources:
+      reservations:
+        devices:
+          - driver: nvidia
+            count: all
+            capabilities: [gpu]
+
+x-hf-cache: &hf-cache ${HOME}/.cache/huggingface:/root/.cache/huggingface
+
+services:
+  llm:
+    <<: *gpu
+    image: vllm/vllm-openai:v0.27.1
+    container_name: choana-llm
+    network_mode: host
+    ipc: host
+    restart: unless-stopped
+    volumes:
+      - *hf-cache
+      - ${HOME}/.cache/vllm:/root/.cache/vllm  # keep torch.compile artifacts across restarts
+    # Recipe from the model card for DGX Spark (DSpark speculative decoding).
+    # Reasoning is switched off per request by the bot (enable_thinking=false).
+    command:
+      - nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4
+      - --served-model-name=lightning
+      - --port=8000
+      - --moe-backend=marlin
+      - --kv-cache-dtype=fp8
+      - --enable-prefix-caching
+      - --gpu-memory-utilization=0.55
+      - --max-model-len=65536
+      - --speculative_config.num_speculative_tokens=3
+      - --speculative_config.model=nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4-DSpark
+      - --mamba-backend=flashinfer
+      - --mamba-cache-mode=align
+      - --reasoning-parser=nemotron_v3
+      - --tool-call-parser=qwen3_coder
+      - --enable-auto-tool-choice
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8000/health"]
+      interval: 15s
+      start_period: 600s
+
+  asr:
+    <<: *gpu
+    build: ../../speech_server
+    image: choana-speech:dev
+    container_name: choana-asr
+    network_mode: host
+    ipc: host
+    restart: unless-stopped
+    volumes:
+      - *hf-cache
+      - ../../speech_server:/app/speech_server:ro
+    command: ["python", "-m", "speech_server.asr_server", "--port", "8080", "--right-context", "1"]
+
+  tts:
+    <<: *gpu
+    image: choana-speech:dev
+    container_name: choana-tts
+    network_mode: host
+    ipc: host
+    restart: unless-stopped
+    volumes:
+      - *hf-cache
+      - ../../speech_server:/app/speech_server:ro
+    command: ["python", "-m", "speech_server.tts_server", "--port", "8001"]
