@@ -86,6 +86,20 @@ function appendText(li: HTMLLIElement, text: string) {
   transcript.scrollTop = transcript.scrollHeight;
 }
 
+// Bot sentences by segment_id, so repeated bot-output messages update instead of append.
+const segments = new Map<string, HTMLSpanElement>();
+
+function addSegment(li: HTMLLIElement, text: string): HTMLSpanElement {
+  const body = li.querySelector(".text")!;
+  if (body.childNodes.length) body.append(document.createTextNode(" "));
+  const span = document.createElement("span");
+  span.className = "seg";
+  span.textContent = text;
+  body.append(span);
+  transcript.scrollTop = transcript.scrollHeight;
+  return span;
+}
+
 function system(text: string) {
   addMessage("system", text);
 }
@@ -219,9 +233,22 @@ async function connect() {
         currentBot = null;
       },
       onBotOutput: (d: BotOutputData) => {
-        if (d.output_type && d.output_type !== "sentence") return; // sentences only; avoid duplicates
-        if (!currentBot) currentBot = addMessage("bot", d.text);
-        else appendText(currentBot, d.text);
+        if (d.output_type && d.output_type !== "sentence") return;
+        // Each sentence arrives as "new" (generated), then "in-progress"/"completed"
+        // (spoken), all with the same segment_id. Render it once; mark it when spoken.
+        const key = d.segment_id != null ? String(d.segment_id) : null;
+        const existing = key ? segments.get(key) : undefined;
+        if (existing) {
+          if (d.spoken_status === "completed" || d.spoken) existing.classList.add("spoken");
+          return;
+        }
+        if (!currentBot) {
+          currentBot = addMessage("bot", "");
+          currentBot.querySelector(".text")!.textContent = "";
+        }
+        const seg = addSegment(currentBot, d.text);
+        if (key) segments.set(key, seg);
+        if (d.spoken_status === "completed") seg.classList.add("spoken");
         currentUser = null;
       },
       onBotStartedSpeaking: () => {

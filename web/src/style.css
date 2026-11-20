@@ -95,6 +95,10 @@ kbd {
 .msg .meta { display: flex; gap: 8px; align-items: center; font-size: 11px; color: var(--muted); margin-bottom: 4px; }
 .msg.user { align-self: flex-end; background: var(--user); border-bottom-right-radius: 4px; }
 .msg.bot { align-self: flex-start; background: var(--bot); border-bottom-left-radius: 4px; }
+/* Generated but not yet spoken; once interrupted, never spoken. */
+.msg.bot .seg { opacity: 0.6; transition: opacity 0.2s; }
+.msg.bot .seg.spoken { opacity: 1; }
+.msg.bot.interrupted .seg:not(.spoken) { opacity: 0.4; text-decoration: line-through; }
 .msg.bot.interrupted .text::after { content: " — interrupted"; color: var(--warn); font-size: 12px; }
 .msg.typed .meta::after { content: "typed"; }
 .msg.system { align-self: center; max-width: 90%; background: none; color: var(--muted); font-size: 12px; padding: 2px; }

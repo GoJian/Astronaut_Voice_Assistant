@@ -87,6 +87,8 @@ class Client:
             return
         now = time.perf_counter()
         self.events.append((now, msg))
+        if getattr(self, "show_output", False) and msg.get("type") == "bot-output":
+            print("    bot-output", json.dumps(msg.get("data")))
         for pred, fut in list(self._waiters):
             if not fut.done() and pred(msg):
                 fut.set_result((now, msg))
@@ -133,6 +135,7 @@ async def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--url", default="http://localhost:7860")
     ap.add_argument("--wav", required=True, help="a spoken question (any rate, mono or stereo)")
+    ap.add_argument("--show-output", action="store_true", help="print every bot-output message")
     a = ap.parse_args()
 
     results: list[tuple[str, bool, str]] = []
@@ -145,6 +148,7 @@ async def main() -> int:
     mic = MicTrack()
     pc.addTrack(mic)
     client = Client()
+    client.show_output = a.show_output
     channel = pc.createDataChannel("rtvi")
     channel.on("message", client.on_message)
 
