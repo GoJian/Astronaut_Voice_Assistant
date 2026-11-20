@@ -66,7 +66,7 @@ printf "CHOANA_ASR_URL=ws://10.10.12.2:8080\nCHOANA_TTS_URL=http://10.10.12.2:80
 scripts/bot.sh start gateway               # serves web/dist (build it on a machine with Node: scripts/build_web.sh <spark>)
 ```
 
-On your laptop (browsers grant microphone access only to localhost or HTTPS pages):
+From any device on the tailnet, open **https://jspark1.echo-tint.ts.net**. Tailscale serves the gateway over HTTPS (`sudo tailscale serve --bg 7860` on the Spark), and browsers grant microphone access only to localhost or HTTPS pages. Without Tailscale serve, use an SSH tunnel:
 
 ```bash
 ssh -L 7860:localhost:7860 jspark1.echo-tint.ts.net

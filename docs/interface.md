@@ -59,4 +59,9 @@ Clients send `ping…` strings about once a second as keepalive, and JSON messag
 
 ## Security
 
-The gateway has no authentication and binds to `127.0.0.1` by default. Reach it through an SSH tunnel (`ssh -L 7860:localhost:7860 <spark>`) or, on a private tailnet, with `--host 0.0.0.0` behind Tailscale's HTTPS (`tailscale serve`). Browsers allow microphone access only on `localhost` or HTTPS pages. Never expose the gateway or the model services publicly.
+The gateway has no authentication and binds to `127.0.0.1`. Browsers allow microphone access only on `localhost` or HTTPS pages. Two ways in:
+
+- **Tailscale HTTPS (set up on jspark1, 2026-11-20):** `sudo tailscale serve --bg 7860` serves https://jspark1.echo-tint.ts.net with a valid certificate, proxying to `127.0.0.1:7860`. The gateway stays bound to localhost. It is reachable only from devices on the tailnet, which holds only the owner's devices; anyone added to the tailnet could use Choana, because the gateway has no login. Check it with `tailscale serve status`; remove it with `sudo tailscale serve reset`.
+- **SSH tunnel:** `ssh -L 7860:localhost:7860 <spark>`, then http://localhost:7860.
+
+WebRTC audio flows directly between the browser and the Spark, over the LAN or the tailnet; only signaling goes through the proxy or the tunnel. Never use `tailscale funnel`, and never expose the gateway or the model services publicly.

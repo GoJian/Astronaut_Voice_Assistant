@@ -27,7 +27,7 @@ Read [README.md](README.md), [docs/architecture.md](docs/architecture.md), and t
 - Model services: `docker compose -f deploy/spark/compose.yaml --profile llm up -d` on jspark1 and `--profile speech` on jspark2. Speech code is mounted into the containers, so after a change run `docker restart choana-asr choana-tts` on jspark2. Rebuild only when the Dockerfile changes.
 - Gateway and bot: `scripts/bot.sh start [gateway|eval|webrtc] | stop | status | logs` on jspark1. `eval` and `gateway` both use port 7860, so run one at a time. Don't use `pkill -f choana...` over SSH; it kills your own command.
 - Web UI: Node.js exists only on the Mac. Run `scripts/build_web.sh jspark1.echo-tint.ts.net` to build and sync `web/dist`.
-- Live use: `ssh -L 7860:localhost:7860 jspark1.echo-tint.ts.net`, then open http://localhost:7860.
+- Live use: https://jspark1.echo-tint.ts.net from any tailnet device. Tailscale serve proxies to `127.0.0.1:7860`; it was set up on 2026-11-20 at the user's request, and the tailnet is the user's own devices only. Fallback: `ssh -L 7860:localhost:7860 jspark1.echo-tint.ts.net`, then http://localhost:7860. Never use `tailscale funnel`. `webrtc_smoke.py --url https://jspark1.echo-tint.ts.net` tests the HTTPS path (14/14 on 2026-11-20).
 - Mission core: `python -m choana.core [--scenario hypoxia --warmup 25m]` (text UI), `python -m choana.core.mcp_server [--scenario fever]` (MCP, stdio). Neither needs a GPU, a network or a model.
 - Tests on jspark1: `.venv/bin/python -m pytest -q`; `scripts/webrtc_smoke.py --wav tests/fixtures/question_mars.wav` (gateway running); eval: `scripts/bot.sh start eval && .venv/bin/pipecat eval run evals/m0_smoke.yaml -v`.
 
