@@ -692,5 +692,33 @@ scenarioApply.addEventListener("click", async () => {
   }
 });
 
+// Clear records: two-step, in the page (no browser dialog). The old record is archived.
+const clearBtn = $<HTMLButtonElement>("clear-record");
+const clearConfirm = $<HTMLSpanElement>("clear-confirm");
+clearBtn.addEventListener("click", () => {
+  clearBtn.hidden = true;
+  clearConfirm.hidden = false;
+});
+$<HTMLButtonElement>("clear-no").addEventListener("click", () => {
+  clearConfirm.hidden = true;
+  clearBtn.hidden = false;
+});
+$<HTMLButtonElement>("clear-yes").addEventListener("click", async () => {
+  const r = await fetch("/api/health/clear", { method: "POST" });
+  const d = await r.json();
+  clearConfirm.hidden = true;
+  clearBtn.hidden = false;
+  if (r.ok) {
+    const c = d.cleared;
+    system(
+      `Records cleared: ${c.symptoms} symptom${c.symptoms === 1 ? "" : "s"}, ${c.escalations} escalation${c.escalations === 1 ? "" : "s"}, ${c.readings} readings. ` +
+        (d.archived_to ? `Archived to ${d.archived_to.split("/").pop()}.` : "Nothing archived (in-memory record).") +
+        ` New record: ${d.scenario.replace("_", " ")}.`,
+    );
+  } else system(`Records not cleared: ${d.detail ?? r.status}`);
+  openKind = null;
+  await pollHealth();
+});
+
 pollHealth();
 setInterval(pollHealth, 2000);

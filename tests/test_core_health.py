@@ -616,3 +616,27 @@ def test_no_notes_in_crew_words(said):
     from choana.core.intake import parse_answer
 
     assert parse_answer(load_profile(), "notes", said) == ""
+
+
+def test_clear_record_archives_then_starts_fresh(tmp_path):
+    import sqlite3
+
+    from choana.core.runtime import HealthRuntime
+
+    rt = HealthRuntime("hypoxia", elapsed_min=30, db=str(tmp_path / "health.sqlite"))
+    assert rt.core.store.escalations("CM-1")  # low oxygen escalated
+    rt.core.mark_announced([1])
+    out = rt.clear_record()
+    assert out["cleared"]["escalations"] == 1 and out["archived_to"].endswith(".sqlite")
+    archived = sqlite3.connect(out["archived_to"])
+    assert archived.execute("SELECT COUNT(*) FROM escalations").fetchone()[0] == 1  # kept in the archive
+    # The new record: the scenario starts again (so it escalates afresh), nothing else carried over.
+    assert [e.id for e in rt.core.store.escalations("CM-1")] == [1]
+    assert not rt.core.store.symptoms("CM-1") and not rt.core._announced
+    assert rt.core.store.audit_log(1)[-1]["action"] == "record_cleared"
+
+
+def test_clearing_is_not_a_model_tool(core):
+    from choana.core.tools import tool_specs
+
+    assert not [s for s in tool_specs(core) if "clear" in s.name or "delete" in s.name]

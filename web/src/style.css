@@ -237,3 +237,6 @@ button.ptt-held { background: var(--accent); color: var(--accent-ink); }
 .sim-control select { min-width: 0; max-width: 60%; padding: 4px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel-2); color: var(--text); }
 .msg.readout.core-question { border-color: var(--line); border-left-color: var(--accent); }
 .health .hint { font-size: 11px; margin: 6px 0 0; }
+.clear-record { margin-top: 10px; font-size: 12px; }
+.clear-record button { font-size: 11px; padding: 2px 8px; margin-left: 4px; }
+.clear-record .danger { color: var(--bad); border-color: var(--bad); }

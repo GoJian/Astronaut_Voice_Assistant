@@ -26,7 +26,7 @@ Health monitoring exercises every mechanism the mission core exists for: values 
 |---|---|
 | `src/choana/core/profiles/crew_health_v0_3.yaml` | The versioned profile. For each vital it gives the unit and four limits. A value outside the **plausible** range is a sensor fault. Outside the **normal** range it is reported as above or below. Outside the **critical** limits it is escalated. Older than **max age** it is stale. The profile also lists the symptom categories (with red flags), the onset options and the severity scale. The loader rejects ranges that don't nest. Since 0.2 each vital names its **device**: the wearable streams continuously; the blood-pressure cuff measures on demand (30 s). |
 | `profile.py` | Loads and validates the profile. Every readout records `profile_ref` (`crew-health@0.3`). |
-| `store.py` | SQLite: readings, symptoms, escalations, readouts, audit. Append-only, except for acknowledging an escalation. |
+| `store.py` | SQLite: readings, symptoms, escalations, measurements, readouts, audit. Append-only, except for acknowledging an escalation and starting a new record (the panel's "Clear records", which first archives the old record to a file). |
 | `readouts.py` | Pure renderers from typed data to `(template_id, text, values)`. `VerifiedUtterance` (spoken verbatim) and `Hint` (may be paraphrased). |
 | `intake.py` | The symptom-intake steps and per-step validation. |
 | `health.py` | `HealthCore`: ingestion, status, readouts, trends, intake, escalations, summary, audit. |

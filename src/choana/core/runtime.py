@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import time
+from pathlib import Path
 
 from choana.core.clock import SystemClock
 from choana.core.health import HealthCore
@@ -51,6 +53,27 @@ class HealthRuntime:
             self.stage = stage or f"{elapsed_min:g} min in"
             self.core.store.audit(now, "operator-ui", "scenario_set", scenario=scenario, elapsed_min=elapsed_min, stage=stage)
         return {"scenario": scenario, "stage": self.stage, "description": SCENARIOS[scenario].description}
+
+    def clear_record(self, actor: str = "operator-ui") -> dict:
+        """Start a new record: the current one is archived next to the database file (a file
+        record) or discarded (an in-memory one), then the current scenario starts again from
+        its stage, with back-filled history. Open intakes, checks and announcements are reset."""
+        with self.lock:
+            store = self.core.store
+            archive = None
+            if store.path != ":memory:":
+                p = Path(store.path)
+                archive = str(p.with_name(f"{p.stem}-archive-{time.strftime('%Y%m%d-%H%M%S')}{p.suffix}"))
+            counts = {t: store.db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in ("readings", "symptoms", "escalations")}
+            store.archive_and_clear(archive)
+            self.core._intakes.clear()
+            self.core._checks.clear()
+            self.core._announced.clear()
+            stage = self.stage if self.stage in ("beginning", "developing", "full") else None
+            elapsed = None if stage else float(str(self.stage).split()[0])
+            self.set_scenario(self.scenario, elapsed, stage=stage)
+            store.audit(self.core.clock.now(), actor, "record_cleared", archive=archive, previous=counts)
+        return {"archived_to": archive, "cleared": counts, "scenario": self.scenario, "stage": self.stage}
 
     def request_measurement(self, kind: str, actor: str = "operator-ui") -> dict:
         """A measurement asked for from the panel. The result arrives like any other."""

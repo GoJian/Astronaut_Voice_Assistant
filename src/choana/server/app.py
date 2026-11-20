@@ -12,6 +12,7 @@ Routes:
                         "elapsed_min": float): switch the simulation
   GET   /api/health/history?kind=heart_rate&minutes=60   readings of one vital, oldest first
   POST  /api/health/measure  {"kind": "bp_sys"}: ask an on-demand device for a measurement
+  POST  /api/health/clear    start a new simulated record; the old one is archived to a file
 
 Media and conversation events then flow over WebRTC (audio + RTVI data channel);
 see docs/interface.md for the message contract.
@@ -193,6 +194,15 @@ async def health_measure(req: MeasureRequest):
         return health.request_measurement(req.kind)
     except KeyError as e:
         raise HTTPException(status_code=422, detail=str(e).strip('"')) from None
+
+
+@app.post("/api/health/clear")
+async def health_clear():
+    """Operator action from the panel: archive the current record and start a new one. No
+    model-facing tool can do this."""
+    if not health:
+        raise HTTPException(status_code=404, detail="mission core disabled (CHOANA_HEALTH=0)")
+    return health.clear_record()
 
 
 if WEB_DIR.is_dir():

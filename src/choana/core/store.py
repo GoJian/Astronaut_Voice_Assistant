@@ -1,4 +1,5 @@
-"""SQLite store for the mission core. Append-only, except an escalation's acknowledgement.
+"""SQLite store for the mission core. Append-only, except an escalation's acknowledgement
+and starting a new record (archive_and_clear, an operator action from the panel).
 
 Health data is the most sensitive data Choana holds. The store is a local file (or memory)
 and never leaves the machine. Encryption at rest and a retention policy are still open
@@ -95,10 +96,28 @@ class Measurement:
     done_ts: float | None
 
 
+TABLES = ("readings", "symptoms", "escalations", "measurements", "readouts", "audit")
+
+
 class Store:
     def __init__(self, path: str | Path = ":memory:"):
-        self.db = sqlite3.connect(str(path), check_same_thread=False)
+        self.path = str(path)
+        self.db = sqlite3.connect(self.path, check_same_thread=False)
         self.db.executescript(SCHEMA)
+
+    # ---- starting a new record ---------------------------------------------------------
+    def archive_and_clear(self, archive_path: str | Path | None) -> None:
+        """Copy the whole record to `archive_path` (if given), then empty it. The only way rows
+        leave the store: an operator's decision to start a new simulated record, with the old
+        one kept as a file. Not reachable from any model-facing tool."""
+        if archive_path is not None:
+            dst = sqlite3.connect(str(archive_path))
+            with dst:
+                self.db.backup(dst)
+            dst.close()
+        with self.db:
+            for t in TABLES:
+                self.db.execute(f"DELETE FROM {t}")  # fixed table names
 
     # ---- writes ---------------------------------------------------------------------
     def add_reading(self, ts, crew_id, kind, value, source, quality) -> int:
