@@ -21,6 +21,8 @@ from dataclasses import dataclass
 
 from loguru import logger
 
+from pipecat.audio.turn.smart_turn.base_smart_turn import SmartTurnParams
+from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.evals.transport import EvalTransportParams
 from pipecat.frames.frames import LLMRunFrame
@@ -36,6 +38,8 @@ from pipecat.runner.types import RunnerArguments
 from pipecat.runner.utils import create_transport
 from pipecat.services.openai.llm import OpenAILLMService
 from pipecat.transports.base_transport import BaseTransport, TransportParams
+from pipecat.turns.user_stop.turn_analyzer_user_turn_stop_strategy import TurnAnalyzerUserTurnStopStrategy
+from pipecat.turns.user_turn_strategies import UserTurnStrategies, default_user_turn_start_strategies
 from pipecat.utils.text.markdown_text_filter import MarkdownTextFilter
 from pipecat.workers.runner import WorkerRunner
 
@@ -113,7 +117,21 @@ async def run_pipeline(
     context = LLMContext()
     user_aggregator, assistant_aggregator = LLMContextAggregatorPair(
         context,
-        user_params=LLMUserAggregatorParams(vad_analyzer=SileroVADAnalyzer()),
+        user_params=LLMUserAggregatorParams(
+            vad_analyzer=SileroVADAnalyzer(),
+            # Smart Turn v3 ends a turn ~200 ms after speech when it judges it complete.
+            # When it judges it incomplete (hesitations, trailing "um"), the turn ends only
+            # after stop_secs of silence. Pipecat's 3 s made hesitant turns take 3.2-3.3 s
+            # in the first live session (lab notebook F16).
+            user_turn_strategies=UserTurnStrategies(
+                start=default_user_turn_start_strategies(),
+                stop=[
+                    TurnAnalyzerUserTurnStopStrategy(
+                        turn_analyzer=LocalSmartTurnAnalyzerV3(params=SmartTurnParams(stop_secs=cfg.turn_stop_secs))
+                    )
+                ],
+            ),
+        ),
     )
     pipeline = Pipeline(
         [transport.input(), stt, user_aggregator, llm, tts, transport.output(), assistant_aggregator]

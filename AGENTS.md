@@ -31,7 +31,7 @@ Read [README.md](README.md), [docs/architecture.md](docs/architecture.md), and t
 ## Where to pick up
 
 1. A live browser session; record browser-side latency next to the server's in the lab notebook.
-2. Turn-taking fixes: vocative-only turns (F11), and an immediate end of turn when push-to-talk is released.
+2. Turn-taking: vocative-only turns (F11), an immediate end of turn when push-to-talk is released, and tuning `CHOANA_TURN_STOP_SECS` (F16) with hesitant-speech scenarios.
 3. Move the eval judge to a different model on jspark3 (F9).
 4. Milestone 1: the mission core (L0), text-first. One versioned fictional procedure, a state machine, synthetic telemetry with freshness, regression tests for stale data and unauthorized transitions, an MCP tool surface, and `choana-readout` messages (reserved in `docs/interface.md`).
 

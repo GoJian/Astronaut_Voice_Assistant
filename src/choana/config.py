@@ -8,6 +8,8 @@
   CHOANA_VOICE          default Magpie voice: aria, sofia, leo, jason, john
   CHOANA_TTS_CFG        1 (default) | 0: Magpie classifier-free guidance
   CHOANA_MAX_TOKENS     cap on reply length in tokens (default 160)
+  CHOANA_TURN_STOP_SECS silence after which a turn ends even if Smart Turn judges it
+                        incomplete (default 1.5; Pipecat's default is 3)
   CHOANA_RUN_LABEL      free-text label written with each latency record
   CHOANA_LOG_DIR        default ./logs
 
@@ -52,6 +54,7 @@ class Config:
     voice: str = field(default_factory=lambda: _env("CHOANA_VOICE", "aria"))
     tts_cfg: bool = field(default_factory=lambda: _env("CHOANA_TTS_CFG", "1") == "1")
     max_tokens: int = field(default_factory=lambda: int(_env("CHOANA_MAX_TOKENS", "160")))
+    turn_stop_secs: float = field(default_factory=lambda: float(_env("CHOANA_TURN_STOP_SECS", "1.5")))
     run_label: str = field(default_factory=lambda: _env("CHOANA_RUN_LABEL", ""))
     log_dir: str = field(default_factory=lambda: _env("CHOANA_LOG_DIR", "logs"))
 
