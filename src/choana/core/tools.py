@@ -32,7 +32,12 @@ class ToolSpec:
 def tool_specs(core: HealthCore) -> list[ToolSpec]:
     kinds = list(core.profile.vitals)
     return [
-        ToolSpec("get_vitals", "All current vitals of the crew member, with freshness and range status.", {}),
+        ToolSpec(
+            "get_vitals",
+            "How the crew member's vitals look overall: one readout naming any vital that is out of "
+            "range, stale or faulty, with its value, and saying whether the rest are within range.",
+            {},
+        ),
         ToolSpec(
             "get_vital",
             "One vital of the crew member, with freshness and range status.",
@@ -104,7 +109,7 @@ class HealthTools:
         c, op = self.core, self.operator
         if name == "get_vitals":
             # Open escalations come first: they matter more than any single value.
-            rows = c.escalations(op, op, open_only=True) + c.vitals(op, op)
+            rows = [*c.escalations(op, op, open_only=True), c.vitals_overview(op, op)]
             return {"kind": "readouts", "readouts": [r.to_dict() for r in rows]}
         if name == "get_vital":
             return c.vital(a["kind"], op, op).to_dict()

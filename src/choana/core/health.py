@@ -129,6 +129,18 @@ class HealthCore:
             rendered = (tid + "+fault", f"{prefix} {text}", {**values, **pv})
         return self._emit(rendered, actor)
 
+    def vitals_overview(self, crew_id: str = "CM-1", actor: str = "CM-1") -> VerifiedUtterance:
+        """All vitals in one readout: those needing attention by name and value, then a verdict."""
+        self._check_crew(crew_id)
+        now = self.clock.now()
+        rows = []
+        for kind, spec in self.profile.vitals.items():
+            valid = self.store.latest(crew_id, kind, "valid")
+            rows.append(
+                (spec, self.status(kind, crew_id), valid.value if valid else None, (now - valid.ts) if valid else None)
+            )
+        return self._emit(R.vitals_overview(rows), actor)
+
     def vitals(self, crew_id: str = "CM-1", actor: str = "CM-1") -> list[VerifiedUtterance]:
         return [self.vital(kind, crew_id, actor) for kind in self.profile.vitals]
 

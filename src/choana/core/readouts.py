@@ -167,3 +167,41 @@ def symptom_confirm(label: str, onset_phrase: str, severity: int, sev_max: int, 
         f"About to log: {label}, started {onset_phrase}, severity {severity} out of {sev_max}.{extra} Is that right?",
         v,
     )
+
+
+def vitals_overview(rows: list[tuple[VitalSpec, str, float | None, float | None]]) -> Rendered:
+    """One sentence-set for all vitals: what needs attention, then a verdict for the rest.
+
+    rows: (spec, status, last valid value or None, its age in seconds or None), where status is
+    normal | high | low | stale | missing | fault (HealthCore.status). The judgement is the
+    profile's, made by the core; values are stated only for vitals outside the normal state.
+    """
+    v: dict[str, str] = {}
+    notes = []
+    for spec, status, value, age in rows:
+        k = spec.kind
+        if status in ("high", "low"):
+            lo, hi = spec.normal
+            v |= {f"{k}.value": spec.fmt(value), f"{k}.low": spec.fmt(lo), f"{k}.high": spec.fmt(hi)}
+            word = "above" if status == "high" else "below"
+            notes.append(
+                f"{spec.label.capitalize()} is {word} range at {v[f'{k}.value']} {spec.spoken_unit}, "
+                f"reference {v[f'{k}.low']} to {v[f'{k}.high']}."
+            )
+        elif status == "stale":
+            v[f"{k}.age"] = spoken_age(age or 0)
+            notes.append(f"No current {spec.label} reading; the last one was {v[f'{k}.age']}.")
+        elif status == "missing":
+            notes.append(f"No {spec.label} reading on record.")
+        elif status == "fault":
+            notes.append(f"The {spec.label} sensor reported a fault.")
+    ok = sum(1 for _, status, _, _ in rows if status == "normal")
+    if not notes:
+        text = "All vitals are current and within their reference ranges."
+    elif ok:
+        rest = "The other vital is" if ok == 1 else "All other vitals are"
+        text = " ".join(notes) + f" {rest} current and within range."
+    else:
+        text = " ".join(notes)
+    v["attention_count"] = str(len(notes))
+    return "vitals.overview", text, v

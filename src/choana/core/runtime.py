@@ -32,7 +32,13 @@ class HealthRuntime:
             raise KeyError(f"unknown scenario {scenario!r}; known: {', '.join(SCENARIOS)}")
         with self.lock:
             now = self.core.clock.now()
-            self.sim = Simulator(self.core, scenario, start=now - float(elapsed_min) * 60, crew_id=self.operator)
+            if self.core.store.latest(self.operator, "heart_rate") is None:
+                # Empty record (startup): back-fill the elapsed minutes so trends have history.
+                self.sim = Simulator(self.core, scenario, start=now - float(elapsed_min) * 60, crew_id=self.operator)
+            else:
+                # Existing data: jump to that point of the scenario now. Back-filling would write a
+                # second history over minutes that already have readings (lab F28).
+                self.sim = Simulator(self.core, scenario, start=now, crew_id=self.operator, offset_min=elapsed_min)
             self.sim.run_until(now)
             self.scenario = scenario
             self.core.store.audit(now, "operator-ui", "scenario_set", scenario=scenario, elapsed_min=elapsed_min)

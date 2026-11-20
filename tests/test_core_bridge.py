@@ -264,11 +264,11 @@ def test_open_escalations_are_announced_at_session_start():
     assert [t.split(" to ")[0] for t in rec.spoken] == ["Escalation 1"]
 
 
-def test_get_vitals_leads_with_open_escalations():
+def test_get_vitals_leads_with_open_escalations_then_one_overview():
     core = HealthCore(clock=VirtualClock(T0))
     core.ingest("spo2", 85)
     ros = readouts_of(HealthTools(core, "CM-1").call("get_vitals"))
-    assert ros[0]["template_id"] == "escalation.status"
+    assert [r["template_id"] for r in ros] == ["escalation.status", "vitals.overview"]
 
 
 # ---- red flags in the crew member's own words -------------------------------------------------

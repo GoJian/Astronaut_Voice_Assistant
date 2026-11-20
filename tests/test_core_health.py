@@ -438,3 +438,43 @@ def test_severity_from_everyday_words(core, said, n):
 def test_confirm_from_everyday_words(core, said, ok):
     done = run_intake(core, ["headache", "hours", "3", "none", said])
     assert (done.step == "logged") is ok
+
+
+
+# ---- overview and scenario switching ------------------------------------------------------------
+
+
+def test_overview_all_normal(core):
+    for kind, v in [("heart_rate", 70), ("spo2", 98), ("resp_rate", 14), ("temp_c", 36.8), ("bp_sys", 118), ("bp_dia", 76)]:
+        core.ingest(kind, v)
+    ro = core.vitals_overview()
+    assert ro.text == "All vitals are current and within their reference ranges."
+    assert_grounded(ro)
+
+
+def test_overview_names_only_what_needs_attention(core):
+    for kind, v in [("heart_rate", 70), ("spo2", 91), ("resp_rate", 14), ("temp_c", 36.8), ("bp_sys", 118)]:
+        core.ingest(kind, v)
+    core.clock.advance(150)  # heart rate, spo2 and resp now stale (120 s); temp and BP still fresh
+    core.ingest("spo2", 91)
+    core.ingest("heart_rate", 0)  # fault
+    ro = core.vitals_overview()
+    t = ro.text
+    assert "Blood oxygen saturation is below range at 91 percent, reference 94 to 100." in t
+    assert "heart rate sensor reported a fault" in t
+    assert "No current respiratory rate reading" in t
+    assert "No diastolic blood pressure reading on record." in t
+    assert "118" not in t and "36.8" not in t  # normal values are not read out
+    assert t.endswith("All other vitals are current and within range.")
+    assert_grounded(ro)
+
+
+def test_switching_scenario_jumps_without_rewriting_history():
+    from choana.core.runtime import HealthRuntime
+
+    rt = HealthRuntime("nominal", elapsed_min=10)
+    before = len(rt.core.store.readings_since("CM-1", "spo2", 0))
+    rt.set_scenario("hypoxia", elapsed_min=25)
+    rows = rt.core.store.readings_since("CM-1", "spo2", 0)
+    assert len(rows) == before + 1  # one new reading now, no second history
+    assert rt.core.status("spo2") == "low" and float(rows[-1].value) < 90

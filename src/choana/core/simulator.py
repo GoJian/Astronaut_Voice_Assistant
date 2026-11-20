@@ -93,12 +93,23 @@ SCENARIOS: dict[str, Scenario] = {
 
 
 class Simulator:
-    def __init__(self, core, scenario: str = "nominal", start: float | None = None, seed: int = 7, crew_id: str = "CM-1"):
+    def __init__(
+        self,
+        core,
+        scenario: str = "nominal",
+        start: float | None = None,
+        seed: int = 7,
+        crew_id: str = "CM-1",
+        offset_min: float = 0.0,
+    ):
+        """`offset_min` starts the scenario that far along its curves at `start`, without
+        writing any history (used when switching scenario on a record that already has data)."""
         if scenario not in SCENARIOS:
             raise KeyError(f"unknown scenario {scenario!r}; known: {', '.join(SCENARIOS)}")
         self.core = core
         self.scenario = SCENARIOS[scenario]
         self.start = core.clock.now() if start is None else start
+        self.offset_min = float(offset_min)
         self.rng = random.Random(seed)
         self.crew_id = crew_id
         self._next = {kind: self.start for kind in self.scenario.sensors}
@@ -115,7 +126,7 @@ class Simulator:
                 break
             sensor = self.scenario.sensors[kind]
             self._next[kind] = ts + sensor.interval_s
-            minutes = (ts - self.start) / 60
+            minutes = (ts - self.start) / 60 + self.offset_min
             if sensor.dropout_after_min is not None and minutes >= sensor.dropout_after_min:
                 continue
             self._count[kind] += 1
