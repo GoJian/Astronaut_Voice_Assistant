@@ -123,3 +123,8 @@ About 380 ms of the current 650 ms comes before the first LLM token: the 200 ms 
 2. F11 (vocative-only turns) and push-to-talk end-of-turn: on release, end the turn at once rather than waiting for the VAD and Smart Turn.
 3. Move the eval judge to a different model on jspark3.
 4. Milestone 1: the mission core (L0).
+
+## 2026-11-20: first live browser session, no bot audio
+
+- **F13. The web UI never attached the bot's audio track.** The first live session showed replies as text but played no sound. The server side was fine: a new `webrtc_smoke.py` check measured the received audio (48 kHz s16, peak about 10,000, i.e. roughly −10 dBFS). The cause was in `web/src/main.ts`: SmallWebRTC's `onTrackStarted` passes the remote track *without* a participant argument, and the handler only attached tracks with a non-local participant. It now attaches any audio track that is not marked local, calls `play()` explicitly, and if the browser blocks autoplay it says so and retries on the next click or key press.
+- **Lesson:** the smoke test counted audio bytes, which silence also passes. It now also requires more than 10 frames above −40 dBFS (`greeting is audible`). 11/11 checks pass. A browser-side check is still missing; the headless client does not run the web UI's code.

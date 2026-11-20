@@ -188,8 +188,10 @@ async function connect() {
         system("Disconnected.");
       },
       onTrackStarted: (track: MediaStreamTrack, participant) => {
-        if (track.kind === "audio" && participant && !participant.local) {
+        // SmallWebRTC reports the bot's track with no participant; only the local mic has one.
+        if (track.kind === "audio" && !participant?.local) {
           botAudio.srcObject = new MediaStream([track]);
+          botAudio.play().catch((e) => system(`Browser blocked audio playback (${e.name}). Click anywhere on the page to enable sound.`));
         }
       },
       onUserStartedSpeaking: () => {
@@ -389,3 +391,10 @@ document.addEventListener("keyup", (e) => {
 loadConfig();
 pollStatus();
 setInterval(pollStatus, 5000);
+
+// If autoplay was blocked, any later click or key press resumes the bot's audio.
+const resumeAudio = () => {
+  if (botAudio.srcObject && botAudio.paused) botAudio.play().catch(() => undefined);
+};
+document.addEventListener("click", resumeAudio);
+document.addEventListener("keydown", resumeAudio);

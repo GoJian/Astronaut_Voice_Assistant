@@ -73,6 +73,9 @@ class Client:
     def __init__(self):
         self.events: list[tuple[float, dict]] = []
         self.audio_bytes = 0
+        self.audio_peak = 0
+        self.loud_frames = 0  # frames with RMS above -40 dBFS
+        self.frame_info = ""
         self._waiters: list[tuple[callable, asyncio.Future]] = []
 
     def on_message(self, raw: str) -> None:
@@ -154,6 +157,12 @@ async def main() -> int:
                 except Exception:
                     return
                 client.audio_bytes += frame.samples * 2
+                pcm = frame.to_ndarray().astype(np.float32)
+                if not client.frame_info:
+                    client.frame_info = f"{frame.format.name} {frame.layout.name} {frame.sample_rate} Hz, shape {pcm.shape}"
+                client.audio_peak = max(client.audio_peak, int(np.abs(pcm).max()))
+                if np.sqrt(np.mean(pcm**2)) > 327:
+                    client.loud_frames += 1
 
         asyncio.ensure_future(drain())
 
@@ -193,6 +202,11 @@ async def main() -> int:
         await client.wait_for(is_type("bot-started-speaking"), 20)
         t_stop, _ = await client.wait_for(is_type("bot-stopped-speaking"), 30)
         check("spoken greeting", client.audio_bytes > 0, f"{client.audio_bytes} bytes of bot audio received")
+        check(
+            "greeting is audible",
+            client.loud_frames > 10,
+            f"{client.loud_frames} frames above -40 dBFS, peak {client.audio_peak}; {client.frame_info}",
+        )
 
         print("2. spoken turn")
         audio_before = client.audio_bytes
