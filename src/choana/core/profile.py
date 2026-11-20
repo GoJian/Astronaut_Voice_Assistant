@@ -12,7 +12,7 @@ from pathlib import Path
 import yaml
 
 PROFILES = Path(__file__).parent / "profiles"
-DEFAULT_PROFILE = PROFILES / "crew_health_v0_2.yaml"
+DEFAULT_PROFILE = PROFILES / "crew_health_v0_3.yaml"
 
 
 @dataclass(frozen=True)
@@ -27,6 +27,7 @@ class VitalSpec:
     critical: tuple[float, float]
     max_age_s: float
     device: str = ""
+    related_symptom: str | None = None  # red flag the core asks about after this vital escalates
 
     def fmt(self, value: float) -> str:
         return f"{value:.{self.decimals}f}"
@@ -53,7 +54,10 @@ class SymptomSpec:
     category: str
     label: str
     red_flag: bool
-    phrases: tuple[str, ...] = ()
+    phrases: tuple[str, ...] = ()  # red flags: escalate at once when said
+    words: tuple[str, ...] = ()  # everyday words naming the symptom (detection only)
+    check_words: tuple[str, ...] = ()  # red flags: make the core ask check_question
+    check_question: str = ""
 
 
 @dataclass(frozen=True)
@@ -96,6 +100,7 @@ def load_profile(path: str | Path = DEFAULT_PROFILE) -> Profile:
             critical=_pair(v["critical"]),
             max_age_s=float(v["max_age_s"]),
             device=v["device"],
+            related_symptom=v.get("related_symptom"),
         )
         if spec.device not in raw["devices"]:
             raise ValueError(f"{kind}: unknown device {spec.device!r}")
@@ -120,9 +125,18 @@ def load_profile(path: str | Path = DEFAULT_PROFILE) -> Profile:
             label=s["label"],
             red_flag=bool(s["red_flag"]),
             phrases=tuple(p.lower() for p in s.get("phrases", [])),
+            words=tuple(w.lower() for w in s.get("words", [])),
+            check_words=tuple(w.lower() for w in s.get("check_words", [])),
+            check_question=s.get("check_question", ""),
         )
         for c, s in raw["symptoms"].items()
     }
+    for kind, spec in vitals.items():
+        if spec.related_symptom and not (spec.related_symptom in symptoms and symptoms[spec.related_symptom].red_flag):
+            raise ValueError(f"{kind}: related_symptom must be a red-flag symptom")
+    for c, sp in symptoms.items():
+        if sp.check_words and not sp.check_question:
+            raise ValueError(f"{c}: check_words need a check_question")
     return Profile(
         id=raw["id"],
         version=str(raw["version"]),

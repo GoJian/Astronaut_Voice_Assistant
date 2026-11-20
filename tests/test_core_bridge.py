@@ -141,7 +141,7 @@ def test_core_asks_intake_questions_itself():
     r = tools.call("start_symptom_intake")
     assert intake_question(r) == "What's the symptom?" and run_llm_after(r) is False
     r = tools.call("answer_symptom_intake", {"answer": "headache"})
-    assert intake_question(r).startswith("When did it start: in the last few minutes")
+    assert intake_question(r).startswith("Logging headache. When did it start: in the last few minutes")
     assert "asked_by_core" in result_for_llm(r)
     for a in ["hours", "3", "none"]:
         r = tools.call("answer_symptom_intake", {"answer": a})
@@ -211,7 +211,9 @@ def test_bridge_refuses_an_intake_the_llm_answers_alone():
     core, _rec, bridge = make_bridge()
     say(bridge, "My stomach is upset, log it.")
     asyncio.run(bridge.call("start_symptom_intake", {}))
-    assert asyncio.run(bridge.call("answer_symptom_intake", {"answer": "stomach upset"}))["kind"] == "hint"
+    assert core.intake_status("CM-1")["step"] == "onset"  # the core took the symptom from the crew's words
+    # Restating it is ignored, silently.
+    assert asyncio.run(bridge.call("answer_symptom_intake", {"answer": "stomach upset"}))["kind"] == "ignored"
     # Same turn: the LLM tries to supply the onset and a severity itself.
     r = asyncio.run(bridge.call("answer_symptom_intake", {"answer": "within the last hour"}))
     assert r["code"] == "needs_crew_words"
@@ -261,7 +263,8 @@ def test_open_escalations_are_announced_at_session_start():
         task.cancel()
 
     asyncio.run(run())
-    assert [t.split(" to ")[0] for t in rec.spoken] == ["Escalation 1"]
+    # Announced, then the core checks on the crew member about the related red flag.
+    assert [t.split(" to ")[0] for t in rec.spoken] == ["Escalation 1", "How are you feeling? Are you having trouble breathing?"]
 
 
 def test_completed_measurements_are_read_out_once_and_old_ones_not():
@@ -372,7 +375,7 @@ def test_category_named_in_the_request_is_taken_from_crew_words():
     say(bridge, "I have some chest pain, please log it.")
     r = asyncio.run(bridge.call("start_symptom_intake", {}))
     assert r["step"] == "onset"
-    assert rec.spoken[-1].startswith("When did it start")
+    assert rec.spoken[-1].startswith("Logging chest pain. When did it start")
     say(bridge, "I have some chest pain, please log it.", "A few minutes ago.")
     assert asyncio.run(bridge.call("answer_symptom_intake", {"answer": "just now"}))["step"] == "severity"
 
@@ -380,3 +383,220 @@ def test_category_named_in_the_request_is_taken_from_crew_words():
 @pytest.mark.parametrize(("said", "cat"), [("I've got a headache", "headache"), ("my back pain is back", "back_pain"), ("I feel off", None)])
 def test_category_in_words(said, cat):
     assert HealthCore(clock=VirtualClock(T0)).category_in_words(said) == cat
+
+
+# ---- lab F32: the live dialog of 2026-11-20 08:27 ---------------------------------------------
+# Speech recognition finals, as the gateway received them.
+SYMPTOMS_SAID = (
+    "Um. I feel like um. They the And my eyes are red. I feel like uh three people I couldn't sleep. "
+    "Um. And my um My feet feels cold. And uh. Not so normal. Yeah, don't feel Don't feel like eating "
+    "or feeling hungry"
+)
+BREATHING_SAID = "Hey um, I feel like Um. Breathe very well."  # "can't" was lost
+
+
+def msgs(*turns):
+    out = []
+    for t in turns:
+        out += [{"role": "user", "content": t}, {"role": "assistant", "content": "..."}]
+    return out
+
+
+def test_every_symptom_described_is_heard_and_logged_one_at_a_time():
+    core, rec, bridge = make_bridge()
+    turns = [SYMPTOMS_SAID]
+    say(bridge, *turns)
+    r = asyncio.run(bridge.call("start_symptom_intake", {}))
+    assert r["step"] == "onset"
+    assert rec.spoken[-1].startswith(
+        "I heard eye irritation, trouble sleeping, feeling cold and loss of appetite. "
+        "I'll log them one at a time, starting with eye irritation. When did it start:"
+    )
+    for said, answer in [("Within the last few minutes", "just now"), ("Maybe one", "1"), ("None", "none"), ("Yes", "yes")]:
+        turns.append(said)
+        say(bridge, *turns)
+        r = asyncio.run(bridge.call("answer_symptom_intake", {"answer": answer}))
+    assert [s.category for s in core.store.symptoms("CM-1")] == ["eye_irritation"]
+    assert rec.spoken[-2].startswith("Logged: eye irritation")
+    assert rec.spoken[-1].startswith("Next: trouble sleeping. When did it start:")
+    assert core.intake_status("CM-1")["queue"] == ["feeling_cold", "appetite_loss"]
+
+
+def test_typed_words_without_apostrophes_still_match():
+    core = HealthCore(clock=VirtualClock(T0))
+    assert core.categories_in_words("I couldnt sleep and dont feel like eating") == ["sleep_problem", "appetite_loss"]
+
+
+def test_the_llm_is_told_what_the_core_said():
+    from pipecat.processors.aggregators.llm_context import LLMContext
+
+    _core, _rec, bridge = make_bridge()
+    bridge.context = LLMContext(messages=msgs(BREATHING_SAID))
+    bridge.plan_turn(bridge.context.get_messages())
+    bridge.context.add_message({"role": "user", "content": "Yes"})
+    plan = bridge.plan_turn(bridge.context.get_messages())
+    asyncio.run(bridge.deliver(plan.readouts))
+    last = bridge.context.get_messages()[-1]
+    assert last["role"] == "developer" and "difficulty breathing" in last["content"]
+    assert plan.say == []  # no intake notice in the middle of a red-flag check
+
+
+def test_garbled_breathing_complaint_makes_the_core_ask_and_yes_escalates():
+    core, _rec, bridge = make_bridge()
+    plan = bridge.plan_turn(msgs(BREATHING_SAID))
+    assert plan.say == ["Are you having trouble breathing?"] and plan.run_llm is False
+    assert not core.store.escalations("CM-1")
+    plan = bridge.plan_turn(msgs(BREATHING_SAID, "Yes."))
+    assert plan.run_llm is True
+    [ro] = plan.readouts
+    assert ro["text"].startswith("Escalation 1 to the crew medical officer: difficulty breathing")
+    assert core.store.open_escalation("CM-1", "symptom", "breathing_difficulty")
+
+
+def test_no_to_a_check_question_escalates_nothing():
+    core, _rec, bridge = make_bridge()
+    bridge.plan_turn(msgs("I'm a bit short on breath after the workout"))
+    plan = bridge.plan_turn(msgs("I'm a bit short on breath after the workout", "No, I'm fine."))
+    assert plan.readouts == [] and not core.store.escalations("CM-1")
+
+
+@pytest.mark.parametrize("said", ["What's my breathing rate?", "Measure my blood pressure", "How is my blood oxygen?"])
+def test_asking_about_a_vital_is_not_a_check_word(said):
+    _core, _rec, bridge = make_bridge()
+    plan = bridge.plan_turn(msgs(said))
+    assert plan.say == [] and plan.run_llm is True
+
+
+def test_an_intake_the_conversation_left_is_set_aside_not_filled_with_a_new_complaint():
+    core, _rec, bridge = make_bridge()
+    turns = ["I couldn't sleep, log it"]
+    say(bridge, *turns)
+    asyncio.run(bridge.call("start_symptom_intake", {}))
+    for said, answer in [("A few hours ago", "hours"), ("Two", "2")]:
+        turns.append(said)
+        say(bridge, *turns)
+        asyncio.run(bridge.call("answer_symptom_intake", {"answer": answer}))
+    assert core.intake_status("CM-1")["step"] == "notes"
+    for said in ["How am I doing?", "Measure my blood pressure", "What do you think it is?"]:
+        turns.append(said)
+        plan = bridge.plan_turn(msgs(*turns))
+    assert plan.say == ["The unfinished entry for trouble sleeping was set aside and not logged. Say if you want to log it."]
+    assert core.intake_status("CM-1")["active"] is False and not core.store.symptoms("CM-1")
+
+
+def test_an_intake_times_out():
+    core, _rec, bridge = make_bridge()
+    say(bridge, "I have a headache, log it")
+    asyncio.run(bridge.call("start_symptom_intake", {}))
+    core.clock.advance(160)  # the live gap between the notes question and the next words
+    say(bridge, "I have a headache, log it", "breathe very well")
+    r = asyncio.run(bridge.call("answer_symptom_intake", {"answer": "within the last hour"}))
+    assert r["code"] == "expired"
+    assert "headache timed out" in intake_question(r) and not core.store.symptoms("CM-1")
+
+
+def test_no_at_the_read_back_asks_what_to_change():
+    core, rec, bridge = make_bridge()
+    turns = ["I have a headache, log it"]
+    say(bridge, *turns)
+    asyncio.run(bridge.call("start_symptom_intake", {}))
+    for said, answer in [("An hour ago", "within the last hour"), ("Three", "3"), ("breathe very well", "breathe very well")]:
+        turns.append(said)
+        say(bridge, *turns)
+        asyncio.run(bridge.call("answer_symptom_intake", {"answer": answer}))
+    turns.append("No please not very well.")
+    say(bridge, *turns)
+    r = asyncio.run(bridge.call("answer_symptom_intake", {"answer": "no"}))
+    assert r["step"] == "correct" and rec.spoken[-1].startswith("What should I change")
+    turns.append("The note")
+    say(bridge, *turns)
+    r = asyncio.run(bridge.call("answer_symptom_intake", {"answer": "the note"}))
+    assert r["step"] == "notes" and rec.spoken[-1] == "Okay. Anything else to note? Say none to skip."
+    turns.append("None")
+    say(bridge, *turns)
+    r = asyncio.run(bridge.call("answer_symptom_intake", {"answer": "none"}))
+    assert r["step"] == "confirm"  # straight back to the read-back
+    assert rec.spoken[-1] == "About to log: headache, started within the last hour, severity 3 out of 10. Is that right?"
+    turns.append("Yes")
+    say(bridge, *turns)
+    asyncio.run(bridge.call("answer_symptom_intake", {"answer": "yes"}))
+    assert [s.notes for s in core.store.symptoms("CM-1")] == [""]
+
+
+def test_no_naming_the_part_goes_straight_to_it():
+    _core, rec, bridge = make_bridge()
+    turns = ["I have a headache, log it"]
+    say(bridge, *turns)
+    asyncio.run(bridge.call("start_symptom_intake", {}))
+    for said, answer in [("An hour ago", "within the last hour"), ("Three", "3"), ("None", "none"), ("No, the severity is wrong", "no")]:
+        turns.append(said)
+        say(bridge, *turns)
+        r = asyncio.run(bridge.call("answer_symptom_intake", {"answer": answer}))
+    assert r["step"] == "severity" and rec.spoken[-1].startswith("Okay. How bad is it")
+
+
+def test_cancel_is_said_by_the_core():
+    _core, rec, bridge = make_bridge()
+    say(bridge, "I have a headache, log it")
+    asyncio.run(bridge.call("start_symptom_intake", {}))
+    asyncio.run(bridge.call("cancel_symptom_intake", {}))
+    assert rec.spoken[-1] == "Not logged. Start again whenever you like."
+
+
+def test_intake_answers_come_from_crew_words_not_the_llm():
+    core, rec, bridge = make_bridge()
+    turns = [SYMPTOMS_SAID]
+    say(bridge, *turns)
+    asyncio.run(bridge.call("start_symptom_intake", {}))
+    turns.append("Please log them.")
+    say(bridge, *turns)
+    # Live: the LLM passed "a day or more ago" for this. The crew member gave no onset.
+    r = asyncio.run(bridge.call("answer_symptom_intake", {"answer": "a day or more ago"}))
+    assert r["kind"] == "error" and core.intake_status("CM-1")["step"] == "onset"
+    assert rec.spoken[-1].startswith("Sorry, I didn't get that. When did it start")
+    turns.append("Just within the last few minutes")
+    say(bridge, *turns)
+    r = asyncio.run(bridge.call("answer_symptom_intake", {"answer": "a few hours ago"}))  # the LLM is wrong again
+    assert core.intake_status("CM-1")["step"] == "severity"
+    answers = [a["detail"] for a in core.store.audit_log(50) if a["action"] == "intake_answer"]
+    assert answers[-1] == {"step": "onset", "value": "just_now"}
+
+
+def test_a_yes_to_a_check_question_is_not_an_intake_answer():
+    core, _rec, bridge = make_bridge()
+    turns = ["I couldn't sleep, log it"]
+    say(bridge, *turns)
+    asyncio.run(bridge.call("start_symptom_intake", {}))
+    turns.append(BREATHING_SAID)
+    bridge.plan_turn(msgs(*turns))
+    turns.append("Yes")
+    plan = bridge.plan_turn(msgs(*turns))
+    assert plan.readouts  # escalated
+    r = asyncio.run(bridge.call("answer_symptom_intake", {"answer": "yes"}))
+    assert r["kind"] == "ignored" and core.intake_status("CM-1")["step"] == "onset"
+
+
+def test_speaking_first_does_not_silence_an_open_escalation():
+    core = HealthCore(clock=VirtualClock(T0))
+    core.ingest("spo2", 85)  # raised before the session
+    rec = Recorder()
+    bridge = CoreBridge(HealthTools(core, "CM-1"), rec.speak, rec.send)
+    bridge.plan_turn(msgs("Hi Choana."))  # the crew member speaks before the watcher's first pass
+
+    async def run():
+        task = asyncio.create_task(bridge.watch_escalations(interval=0.01))
+        await asyncio.sleep(3.1)
+        task.cancel()
+
+    asyncio.run(run())
+    assert rec.spoken[0].startswith("Escalation 1 to the crew medical officer: blood oxygen saturation")
+    assert rec.spoken[1] == "How are you feeling? Are you having trouble breathing?"
+
+
+def test_logging_right_after_a_yes_to_a_check_uses_that_symptom():
+    _core, rec, bridge = make_bridge()
+    bridge.plan_turn(msgs(BREATHING_SAID))
+    bridge.plan_turn(msgs(BREATHING_SAID, "A little, yes."))
+    say(bridge, BREATHING_SAID, "A little, yes.")
+    r = asyncio.run(bridge.call("start_symptom_intake", {}))
+    assert r["step"] == "onset" and rec.spoken[-1].startswith("Logging difficulty breathing. When did it start")

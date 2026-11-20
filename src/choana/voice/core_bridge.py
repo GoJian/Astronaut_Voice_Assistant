@@ -38,6 +38,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 
 from loguru import logger
 
@@ -124,11 +125,17 @@ def spoken_question(step: str, prompt: str, options: list[str]) -> str:
 
 
 def intake_question(result: dict) -> str | None:
-    """The question to speak after an intake result, or None."""
-    if result.get("kind") == "hint" and not result.get("done") and result.get("step") != "confirm" and result.get("prompt"):
-        return spoken_question(result["step"], result["prompt"], result.get("options") or [])
-    if result.get("kind") == "error" and result.get("step") and result.get("question"):
+    """What the core says after an intake result (its question, with any preface), or None."""
+    kind, step = result.get("kind"), result.get("step")
+    if kind == "hint" and not result.get("done") and step != "confirm" and result.get("prompt"):
+        q = spoken_question(step, result["prompt"], result.get("options") or [])
+        return f"{result['preface']} {q}" if result.get("preface") else q
+    if kind == "hint" and result.get("done") and step == "cancelled" and result.get("prompt"):
+        return result["prompt"]
+    if kind == "error" and step and result.get("question"):
         return result["question"]
+    if kind == "error" and result.get("code") == "expired":
+        return result.get("message")
     return None
 
 
@@ -152,7 +159,7 @@ def result_for_llm(result: dict) -> dict:
     if spoken:
         out["spoken_to_user"] = spoken
         out["note"] = ALREADY_SPOKEN
-    for k in ("step", "options", "done", "code", "message"):
+    for k in ("step", "options", "done", "code", "message", "note"):
         if k in result:
             out[k] = result[k]
     if (q := intake_question(result)) is not None:
@@ -163,6 +170,16 @@ def result_for_llm(result: dict) -> dict:
 
 
 # ---- pipeline glue ------------------------------------------------------------------------
+
+CREW_WORD_STEPS = ("onset", "severity", "notes", "confirm", "correct")
+INTAKE_IDLE_TURNS = 3  # user turns without intake progress before an open intake is set aside
+
+
+@dataclass
+class TurnPlan:
+    readouts: list[dict] = field(default_factory=list)  # verified readouts to speak first
+    say: list[str] = field(default_factory=list)  # the core's own words (questions, notices)
+    run_llm: bool = True  # False: the core asked a question; the LLM waits for the answer
 
 
 class CoreBridge:
@@ -183,6 +200,11 @@ class CoreBridge:
         self.user_turns = 0  # user messages seen in the context
         self._intake_start_turn = 0  # user turn in which the current intake started
         self._intake_answers = 0  # intake answers accepted since then
+        self._last_intake_turn = 0  # user turn of the last intake progress
+        self.recent_user_text: list[str] = []  # the last two user messages
+        self.context = None  # the LLM context, once the first user turn passes the tap
+        self._check_turn = -1  # user turn that answered a core check question
+        self._checked_yes: str | None = None  # the red flag they said yes to, in that turn
         self._screened_turns = 0
         # Acknowledged escalations are history; open ones are announced when the session starts.
         self._seen_escalations: set[int] = {
@@ -218,23 +240,85 @@ class CoreBridge:
 
     def screen(self, messages: list) -> list[dict]:
         """Screen the newest user message for red flags, once per message. Returns readouts to speak."""
+        return self.plan_turn(messages).readouts
+
+    def plan_turn(self, messages: list) -> TurnPlan:
+        """What the core does with a new user message, before the LLM sees it (once per message):
+
+        1. a reply to the core's pending check question: yes escalates;
+        2. red-flag phrases escalate at once;
+        3. otherwise a red-flag check word makes the core ask its yes/no question, and the LLM
+           does not answer this turn (lab F32: "I feel like... breathe very well");
+        4. an intake that the conversation left three turns ago is set aside, and the crew
+           member is told so.
+        """
         users = user_messages(messages)
         if len(users) <= self._screened_turns:
-            return []
+            return TurnPlan()
         self._screened_turns = len(users)
+        self.note_context(messages)
+        core, op, text = self.tools.core, self.tools.operator, users[-1]
+        plan = TurnPlan()
         with self.tools.lock:
-            readouts = [r.to_dict() for r in self.tools.core.screen_words(self.tools.operator, users[-1])]
-        self._seen_escalations |= {e.id for e in self.tools.core.store.escalations(self.tools.operator)}
-        if readouts:
-            logger.warning(f"[{self.session_id}] red flag in crew words {users[-1]!r}")
-        return readouts
+            checked = core.pending_check(op)
+            answer, ros = core.answer_check(op, text)
+            plan.readouts += [r.to_dict() for r in ros]
+            if answer is not None:
+                self._check_turn = self.user_turns
+                self._checked_yes = checked if answer == "yes" else None
+            flags = core.screen_words(op, text)
+            plan.readouts += [r.to_dict() for r in flags]
+            if answer is None and not flags and (q := core.check_in_words(op, text)) is not None:
+                plan.say.append(q)
+                plan.run_llm = False
+            if (
+                not plan.readouts
+                and plan.run_llm
+                and answer is None  # not while the core is checking on a red flag
+                and core.intake_status(op)["active"]
+                and self.user_turns - self._last_intake_turn >= INTAKE_IDLE_TURNS
+                and (notice := core.expire_intake(op, f"{INTAKE_IDLE_TURNS} turns without an answer")) is not None
+            ):
+                plan.say.insert(0, notice)
+        self._mark_spoken(plan.readouts)
+        if plan.readouts or plan.say:
+            logger.warning(f"[{self.session_id}] core on crew words {text!r}: check={answer} readouts={len(plan.readouts)} say={plan.say}")
+        return plan
 
     def note_context(self, messages: list) -> None:
         users = user_messages(messages)
         self.user_turns = len(users)
         self.last_user_text = users[-1] if users else None
+        self.recent_user_text = users[-2:]
 
-    async def deliver(self, readouts: list[dict], speak: Callable[[str], Awaitable[None]] | None = None) -> None:
+    def _mark_spoken(self, readouts: list[dict]) -> None:
+        """Escalations spoken here need no announcement by the watcher. Only those actually
+        spoken: marking every escalation seen silenced one still waiting to be announced at
+        session start when the crew member spoke first (lab F32)."""
+        self._seen_escalations |= {
+            int(r["values"]["escalation_id"]) for r in readouts if r.get("template_id") == "escalation.status"
+        }
+
+    def tell_llm(self, readouts: list[dict]) -> None:
+        """Note in the LLM context what the core has just said aloud, so the LLM's next reply
+        follows it (lab F32: after a breathing escalation the LLM, unaware of it, talked about
+        the symptom log). The values are said not to be repeated; the output guard enforces it."""
+        if self.context is None or not readouts:
+            return
+        said = " ".join(f'"{r["text"]}"' for r in readouts)
+        self.context.add_message({
+            "role": "developer",
+            "content": f"The mission core has just said this to the crew member, verbatim: {said} "
+            "Do not repeat it or any value in it.",
+        })
+
+    async def deliver(
+        self, readouts: list[dict], speak: Callable[[str], Awaitable[None]] | None = None, tell_llm: bool = True
+    ) -> None:
+        """Show and speak readouts. tell_llm: also note them in the LLM context (not needed for a
+        tool's own readouts: the tool result tells the LLM)."""
+        if tell_llm:
+            self.tell_llm(readouts)
         for ro in readouts:
             await self.send_to_client({"type": "choana-readout", **{k: ro[k] for k in ("provenance_id", "template_id", "text", "values", "profile_ref", "ts")}})
             await (speak or self.speak)(ro["text"])
@@ -246,6 +330,24 @@ class CoreBridge:
             status = core.intake_status(op)
             step = status["step"] if status["active"] else None
             answer = str(args.get("answer", ""))
+            if step is not None and self.user_turns == self._check_turn:
+                # This message answered the core's check question ("Yes" to "Are you having
+                # trouble breathing?"); it is not an intake answer (lab F32).
+                return {"kind": "ignored", "step": step, "note": "That reply answered the core's own question, not this intake step. Respond to it; do not pass it to the intake."}
+            if (
+                step not in (None, "category")
+                and self.user_turns == self._intake_start_turn
+                and status["category"]
+                and core.categories_in_words(answer) == [status["category"]]
+            ):
+                # The LLM restates the symptom the core already took from the crew member's words.
+                return {"kind": "ignored", "step": step, "note": "The core already has the symptom and has asked the next question. Wait for the crew member."}
+            if step in CREW_WORD_STEPS and self.last_user_text:
+                # From the onset on, the core parses the crew member's own last message; the
+                # LLM's version is not used (lab F32: for "Please log them." it passed "a day
+                # or more ago"). The notes are their words, not a paraphrase.
+                answer = self.last_user_text
+                args = {"answer": answer}
             reason = check_intake_answer(
                 step, answer, self.user_turns, self._intake_start_turn, self._intake_answers, self.last_user_text
             )
@@ -253,41 +355,41 @@ class CoreBridge:
                 logger.warning(f"[{self.session_id}] intake {step}={answer!r} refused: {reason} (crew said {self.last_user_text!r})")
                 core.store.audit(core.clock.now(), "llm", "intake_rejected", step=step, answer=answer, reason=reason)
                 return self._reask({"kind": "error", "code": "needs_crew_words", "message": reason}, step)
+        if name == "start_symptom_intake":
+            # The core finds the symptoms in the crew member's own words (all of them, lab
+            # F32); the LLM's arguments are not used.
+            cats = core.categories_in_words(" ".join(self.recent_user_text))
+            if not cats and self._checked_yes and self.user_turns - self._check_turn <= 1:
+                cats = [self._checked_yes]  # "Yes" to "Are you having trouble breathing?"
+            args = {"_categories": cats}
         result = self.tools.call(name, args)
         if name == "answer_symptom_intake" and result.get("kind") == "error" and result.get("code") == "invalid_value":
             result = self._reask(result, core.intake_status(op)["step"])
-        # If the crew member already named the symptom, the core takes it from their words.
-        if (
-            name == "start_symptom_intake"
-            and result.get("kind") == "hint"
-            and (cat := core.category_in_words(self.last_user_text or "")) is not None
-        ):
-            first = self.tools.call("answer_symptom_intake", {"answer": cat})
-            if first.get("kind") == "hint":
-                logger.info(f"[{self.session_id}] intake category {cat!r} taken from crew words")
-                self._intake_start_turn, self._intake_answers = self.user_turns, 1
-                result = first
-                name = "_auto_category"
         if result.get("kind") == "hint":
             if name == "start_symptom_intake":
-                self._intake_start_turn, self._intake_answers = self.user_turns, 0
+                taken = 1 if result.get("step") != "category" else 0
+                self._intake_start_turn, self._intake_answers = self.user_turns, taken
+                if taken:
+                    logger.info(f"[{self.session_id}] intake categories {args['_categories']} taken from crew words")
             elif name == "answer_symptom_intake":
                 self._intake_answers += 1
+            self._last_intake_turn = self.user_turns
         logger.info(f"[{self.session_id}] tool {name}({args}) -> {result.get('kind')} {result.get('code', '')}")
-        await self.deliver(readouts_of(result))
+        await self.deliver(readouts_of(result), tell_llm=False)
         if (question := intake_question(result)) is not None:
             await self.send_to_client({"type": "choana-prompt", "step": result.get("step"), "text": question})
             await self.speak_plain(question)
-        self._seen_escalations |= {e.id for e in core.store.escalations(op)}
+        self._mark_spoken(readouts_of(result))
         return result
 
     def _reask(self, result: dict, step: str | None) -> dict:
         """Attach the core's own question for the current step, to be re-asked verbatim."""
-        if not step or step in ("logged", "cancelled"):
+        if not step or step in ("logged", "cancelled", "expired", "set_aside"):
             return result
         if step == "confirm":
             return {**result, "step": step, "question": "Please answer yes or no: is the read-back right?"}
-        h = self.tools.core._prompt(step)
+        core = self.tools.core
+        h = core._prompt(step, core.intake_status(self.tools.operator)["category"])
         return {**result, "step": step, "question": "Sorry, I didn't get that. " + spoken_question(step, h.prompt, h.options)}
 
     async def _handler(self, params) -> None:
@@ -328,6 +430,12 @@ class CoreBridge:
             if readouts:
                 logger.info(f"[{self.session_id}] announcing {len(readouts)} new escalation(s)")
                 await self.deliver(readouts)
+                # Then the core checks on the crew member (lab F32): for low oxygen, "How are
+                # you feeling? Are you having trouble breathing?"
+                with self.tools.lock:
+                    follow = core.check_after_escalation(new[-1].id)
+                await self.send_to_client({"type": "choana-prompt", "step": "check", "text": follow})
+                await self.speak_plain(follow)
             self._seen_measurements |= {m.id for m in done}
             if results:
                 logger.info(f"[{self.session_id}] reading out {len(results)} completed measurement(s)")
@@ -344,14 +452,21 @@ def make_user_words_tap(bridge: CoreBridge, mark_verified: Callable[[str], None]
         async def process_frame(self, frame, direction: FrameDirection):
             await super().process_frame(frame, direction)
             if isinstance(frame, LLMContextFrame) and direction == FrameDirection.DOWNSTREAM:
-                readouts = bridge.screen(frame.context.get_messages())
+                bridge.context = frame.context
+                plan = bridge.plan_turn(frame.context.get_messages())
 
                 async def speak_now(text: str) -> None:
                     if mark_verified:
                         mark_verified(text)
                     await self.push_frame(TTSSpeakFrame(text=text, append_to_context=False, text_type="verified"))
 
-                await bridge.deliver(readouts, speak=speak_now)
+                await bridge.deliver(plan.readouts, speak=speak_now)
+                for line in plan.say:
+                    await bridge.send_to_client({"type": "choana-prompt", "step": "check", "text": line})
+                    # In the context, so the LLM knows what the crew member is answering next.
+                    await self.push_frame(TTSSpeakFrame(text=line, append_to_context=True, text_type="core"))
+                if not plan.run_llm:
+                    return  # the core asked; the crew member's answer is the next turn
             await self.push_frame(frame, direction)
 
     return UserWordsTap(name="UserWordsTap")

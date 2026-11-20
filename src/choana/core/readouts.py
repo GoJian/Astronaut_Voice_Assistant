@@ -40,11 +40,13 @@ class Hint:
     options: list[str] = field(default_factory=list)
     readouts: list[VerifiedUtterance] = field(default_factory=list)
     done: bool = False
+    preface: str = ""  # said by the core before the prompt ("Next: headache.")
 
     def to_dict(self) -> dict:
         return {
             "kind": "hint",
             "step": self.step,
+            "preface": self.preface,
             "prompt": self.prompt,
             "options": self.options,
             "done": self.done,

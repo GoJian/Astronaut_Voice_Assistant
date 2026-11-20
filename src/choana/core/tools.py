@@ -129,7 +129,8 @@ class HealthTools:
         if name == "get_trend":
             return c.trend(a["kind"], float(a.get("minutes") or 30), op, op).to_dict()
         if name == "start_symptom_intake":
-            return c.start_intake(op).to_dict()
+            # _categories: symptoms the voice bridge found in the crew member's own words.
+            return c.start_intake(op, list(a.get("_categories") or [])).to_dict()
         if name == "answer_symptom_intake":
             return c.answer_intake(op, str(a["answer"])).to_dict()
         if name == "cancel_symptom_intake":

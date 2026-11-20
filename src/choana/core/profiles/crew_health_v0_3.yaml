@@ -1,0 +1,160 @@
+# Choana crew-health profile. FICTIONAL AND ILLUSTRATIVE ONLY.
+#
+# These ranges are rough, generic adult values chosen for a research prototype. They are not
+# clinical guidance, have not been reviewed by a clinician, and must not be used to make
+# decisions about anyone's health. The mission core uses them only to label simulated data.
+#
+#   plausible: outside this, a reading is treated as a sensor fault and never reported as a value
+#   normal:    outside this, a reading is reported as above or below the reference range
+#   critical:  outside this, the core raises an escalation to the (simulated) crew medical officer
+#   max_age_s: a reading older than this is stale and is never presented as current
+#   device:    which device measures it (see devices below)
+#
+# 0.2: devices. A continuous device streams readings the core subscribes to, so its latest
+# reading can be read at any time. An on-demand device takes a measurement only when asked
+# (a blood-pressure cuff); the result arrives after duration_s and is announced.
+#
+# 0.3: symptom words. Each symptom lists everyday words that name it, so the core can tell
+# which symptoms a crew member described (several at once, lab F32). Red-flag symptoms also
+# list check_words: words that do not escalate by themselves (speech recognition drops
+# words like "can't") but make the core ask its check_question, a yes/no question, at once.
+# A vital's related_symptom is the red flag the core asks about after that vital escalates.
+
+id: crew-health
+version: "0.3"
+title: "Crew health monitoring (fictional profile)"
+disclaimer: >-
+  Simulated data and fictional reference ranges. Not a diagnosis and not medical advice.
+
+devices:
+  wearable: {label: wearable monitor, acquisition: continuous}
+  bp_cuff: {label: blood pressure, acquisition: on_demand, duration_s: 30}
+
+vitals:
+  heart_rate:
+    device: wearable
+    related_symptom: chest_pain
+    label: heart rate
+    unit: bpm
+    spoken_unit: beats per minute
+    decimals: 0
+    plausible: [20, 250]
+    normal: [50, 100]
+    critical: [40, 130]
+    max_age_s: 120
+  spo2:
+    device: wearable
+    related_symptom: breathing_difficulty
+    label: blood oxygen saturation
+    unit: "%"
+    spoken_unit: percent
+    decimals: 0
+    plausible: [50, 100]
+    normal: [94, 100]
+    critical: [90, 100]
+    max_age_s: 120
+  resp_rate:
+    device: wearable
+    related_symptom: breathing_difficulty
+    label: respiratory rate
+    unit: breaths/min
+    spoken_unit: breaths per minute
+    decimals: 0
+    plausible: [3, 60]
+    normal: [12, 20]
+    critical: [8, 30]
+    max_age_s: 120
+  temp_c:
+    device: wearable
+    label: body temperature
+    unit: "°C"
+    spoken_unit: degrees Celsius
+    decimals: 1
+    plausible: [30.0, 43.0]
+    normal: [36.1, 37.5]
+    critical: [35.0, 39.5]
+    max_age_s: 900
+  bp_sys:
+    device: bp_cuff
+    label: systolic blood pressure
+    unit: mmHg
+    spoken_unit: millimeters of mercury
+    decimals: 0
+    plausible: [50, 250]
+    normal: [90, 140]
+    critical: [80, 180]
+    max_age_s: 3600
+  bp_dia:
+    device: bp_cuff
+    label: diastolic blood pressure
+    unit: mmHg
+    spoken_unit: millimeters of mercury
+    decimals: 0
+    plausible: [30, 150]
+    normal: [60, 90]
+    critical: [45, 110]
+    max_age_s: 3600
+
+# Symptom categories the intake accepts. red_flag: true escalates as soon as the category is
+# given, before the rest of the intake. Fictional protocol, not clinical triage.
+# phrases: words that, in anything the crew member says, escalate at once, with or without an
+# intake (a deterministic check on their own words, like the STOP path).
+# words: everyday words naming the symptom (detection only; they never escalate).
+# check_words / check_question: see the 0.3 note at the top.
+symptoms:
+  stomach_upset: {label: stomach upset or nausea, red_flag: false, words: ["stomach", "nausea", "nauseous", "sick to my stomach", "vomit", "vomiting", "threw up"]}
+  appetite_loss: {label: loss of appetite, red_flag: false, words: ["appetite", "not hungry", "feel like eating", "feeling hungry", "don't want to eat"]}
+  headache: {label: headache, red_flag: false, words: ["headache", "head hurts", "my head"]}
+  dizziness: {label: dizziness, red_flag: false, words: ["dizzy", "dizziness", "lightheaded", "light headed", "room is spinning"]}
+  fatigue: {label: fatigue, red_flag: false, words: ["tired", "fatigue", "fatigued", "exhausted", "sleepy", "no energy", "drowsy"]}
+  feeling_cold: {label: feeling cold, red_flag: false, words: ["cold feet", "feet feel cold", "feet feels cold", "feel cold", "feeling cold", "chills", "shivering", "freezing"]}
+  congestion: {label: congestion, red_flag: false, words: ["congested", "congestion", "stuffy", "blocked nose", "runny nose", "sinus"]}
+  back_pain: {label: back pain, red_flag: false, words: ["back pain", "back hurts", "my back"]}
+  skin_irritation: {label: skin irritation, red_flag: false, words: ["rash", "itchy", "itching", "skin"]}
+  sleep_problem: {label: trouble sleeping, red_flag: false, words: ["couldn't sleep", "can't sleep", "cannot sleep", "trouble sleeping", "insomnia", "not sleeping", "slept badly", "didn't sleep"]}
+  eye_irritation: {label: eye irritation, red_flag: false, words: ["eyes are red", "red eyes", "eye is red", "my eyes", "eyes hurt", "eyes are itchy", "eye irritation"]}
+  other: {label: another symptom, red_flag: false, words: []}
+  chest_pain:
+    label: chest pain
+    red_flag: true
+    phrases: ["chest pain", "pain in my chest", "chest hurts", "chest is tight", "chest tightness", "heart attack"]
+    check_words: ["chest", "heart racing", "heart is racing", "palpitations"]
+    check_question: "Are you having any chest pain or tightness?"
+  breathing_difficulty:
+    label: difficulty breathing
+    red_flag: true
+    phrases: ["can't breathe", "cannot breathe", "can not breathe", "hard to breathe", "short of breath", "trouble breathing", "difficulty breathing", "struggling to breathe"]
+    check_words: ["breathe", "breathing", "breath", "air", "suffocating", "choking", "wheezing"]
+    check_question: "Are you having trouble breathing?"
+  fainting:
+    label: fainting or near fainting
+    red_flag: true
+    phrases: ["fainted", "passed out", "about to faint", "going to faint", "blacked out"]
+    check_words: ["faint", "black out", "blackout"]
+    check_question: "Do you feel like you might faint?"
+  confusion:
+    label: confusion
+    red_flag: true
+    phrases: ["disoriented", "can't think straight"]
+    check_words: ["confused", "think straight"]
+    check_question: "Are you feeling confused or disoriented?"
+  severe_bleeding:
+    label: severe bleeding
+    red_flag: true
+    phrases: ["bleeding a lot", "heavy bleeding", "won't stop bleeding", "severe bleeding"]
+    check_words: ["bleeding", "bleed"]
+    check_question: "Are you bleeding heavily?"
+  vision_loss:
+    label: sudden vision loss
+    red_flag: true
+    phrases: ["can't see anything", "lost my vision", "went blind"]
+    check_words: ["can't see", "vision", "blind"]
+    check_question: "Have you suddenly lost any vision?"
+
+onset:
+  just_now: in the last few minutes
+  within_hour: within the last hour
+  hours: a few hours ago
+  days: a day or more ago
+
+severity: {min: 0, max: 10}

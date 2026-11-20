@@ -1,7 +1,11 @@
 """Symptom intake: a fixed sequence of steps, owned by the crew member who started it.
 
     category -> onset -> severity -> notes -> confirm -> logged
-                                                    \\-> cancelled ("no" or cancel at any step)
+                                                    \\-> correct -> (the step to fix) -> confirm
+    cancel at any step -> cancelled; no answer for INTAKE_TIMEOUT_S -> expired;
+    a new intake while one is open -> set_aside. None of these logs anything.
+
+Several symptoms named at once are queued and logged one at a time (lab F32).
 
 Only the owner can answer, each answer is validated for the current step only, and nothing
 is logged until the owner confirms a read-back rendered by the core. A pause, a repeat, or
@@ -16,6 +20,15 @@ from dataclasses import dataclass, field
 from choana.core.profile import Profile
 
 STEPS = ("category", "onset", "severity", "notes", "confirm")
+FINISHED = ("logged", "cancelled", "expired", "set_aside")
+INTAKE_TIMEOUT_S = 90.0  # an intake left this long without an answer is not logged
+# Which part of the read-back the crew member wants to change, from their words.
+PARTS = {
+    "category": ("symptom", "category", "wrong one", "not that"),
+    "onset": ("start", "started", "when", "time", "onset", "ago"),
+    "severity": ("severity", "how bad", "bad", "number", "score", "level", "out of"),
+    "notes": ("note", "notes", "comment"),
+}
 YES = {"yes", "y", "confirm", "correct", "that's right"}
 NO = {"no", "n", "wrong", "incorrect"}
 NONE_NOTES = {"", "none", "no", "nothing", "skip"}
@@ -37,10 +50,13 @@ class Intake:
     started_ts: float
     step: str = "category"
     answers: dict = field(default_factory=dict)
+    queue: list[str] = field(default_factory=list)  # further symptom categories to log after this one
+    last_ts: float = 0.0  # last accepted answer (or the start)
+    correcting: bool = False  # after the fix, go back to the read-back
 
     @property
     def finished(self) -> bool:
-        return self.step in ("logged", "cancelled")
+        return self.step in FINISHED
 
 
 def _norm(s: str) -> str:
@@ -63,6 +79,7 @@ def parse_answer(profile: Profile, step: str, raw: str):
             return key
         raise IntakeError("invalid_value", f"unknown onset {raw!r}")
     if step == "severity":
+        text = re.sub(r"\b(out of|of|from \w+ to) (10|ten)\b", " ", text)  # "4 out of 10" is one number
         nums = set(re.findall(r"\b\d+\b", text)) | {str(v) for w, v in _NUMBER_WORDS.items() if re.search(rf"\b{w}\b", text)}
         if len(nums) != 1 or re.search(r"\d\.\d|-\s*\d", text):
             raise IntakeError("invalid_value", f"severity must be one whole number, got {raw!r}")
@@ -72,11 +89,18 @@ def parse_answer(profile: Profile, step: str, raw: str):
         return n
     if step == "notes":
         notes = str(raw).strip()
-        if _norm(notes) in NONE_NOTES:
+        n = _norm(notes).strip(".!,")
+        if n in NONE_NOTES or (len(n.split()) <= 4 and re.match(r"(none|no|nope|nothing|skip|that's it|that's all)\b", n)):
             return ""
         if len(notes) > MAX_NOTES:
             raise IntakeError("invalid_value", f"notes are limited to {MAX_NOTES} characters")
         return notes
+    if step == "correct":
+        if re.search(r"\b(cancel|forget it|never mind|don't log)\b", text):
+            return "cancel"
+        if (part := part_in_words(text)) is not None:
+            return part
+        raise IntakeError("invalid_value", "say which part to change: the symptom, when it started, how bad it is, or the note")
     if step == "confirm":
         words = set(re.findall(r"[a-z']+", text))
         yes, no = bool(words & YES_WORDS) or text in YES, bool(words & NO_WORDS) or text in NO
@@ -86,6 +110,15 @@ def parse_answer(profile: Profile, step: str, raw: str):
             return True
         raise IntakeError("invalid_value", "answer yes or no")
     raise IntakeError("finished", f"intake is {step}")
+
+
+def part_in_words(text: str) -> str | None:
+    """Which read-back part the crew member names ("no, the note is wrong" -> notes), or None."""
+    t = f" {_norm(text)} "
+    for part, words in PARTS.items():
+        if any(re.search(rf"\b{re.escape(w)}\b", t) for w in words):
+            return part
+    return None
 
 
 def _onset_from_words(text: str) -> str | None:

@@ -14,17 +14,23 @@ Nobody can edit or delete a stored reading or symptom.
 
 from __future__ import annotations
 
+import re
 import uuid
 
 from choana.core import readouts as R
 from choana.core.clock import SystemClock
-from choana.core.intake import Intake, IntakeError, next_step, parse_answer
+from choana.core.intake import INTAKE_TIMEOUT_S, Intake, IntakeError, next_step, parse_answer, part_in_words
 from choana.core.profile import Profile, VitalSpec, load_profile
 from choana.core.readouts import Hint, VerifiedUtterance
 from choana.core.store import Reading, Store
 
+CHECK_TIMEOUT_S = 60.0  # a check question not answered within this is dropped
 FUTURE_TOLERANCE_S = 5.0  # a reading stamped further in the future than this is rejected
 CMO = "cmo"
+
+
+def _join(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
 
 
 class HealthCore:
@@ -41,6 +47,7 @@ class HealthCore:
         # Fictional crew roster: id -> display name.
         self.crew = crew or {"CM-1": "Crew member 1 (fictional)"}
         self._intakes: dict[str, Intake] = {}
+        self._checks: dict[str, tuple[str, float]] = {}  # crew_id -> (red-flag category, asked at)
 
     # ---- helpers --------------------------------------------------------------------
     def _spec(self, kind: str) -> VitalSpec:
@@ -248,7 +255,12 @@ class HealthCore:
         }
 
     # ---- symptoms: intake -----------------------------------------------------------
-    def _prompt(self, step: str) -> Hint:
+    def _label(self, category: str) -> str:
+        return self.profile.symptoms[category].label
+
+    def _prompt(self, step: str, category: str | None = None) -> Hint:
+        """The core's question for a step. The symptom is named once, in a preface ("Logging
+        eye irritation."), not inside every question (lab F32)."""
         p = self.profile
         if step == "category":
             return Hint("category", "What's the symptom?", [s.label for s in p.symptoms.values()])
@@ -258,27 +270,83 @@ class HealthCore:
             return Hint("severity", f"How bad is it, from {p.severity_min} to {p.severity_max}?")
         if step == "notes":
             return Hint("notes", "Anything else to note? Say none to skip.")
+        if step == "correct":
+            return Hint(
+                "correct",
+                "What should I change: the symptom, when it started, how bad it is, or the note? Or say cancel.",
+                ["the symptom", "when it started", "how bad it is", "the note", "cancel"],
+            )
         return Hint(step, "")
 
-    def start_intake(self, operator: str) -> Hint:
+    def _intake(self, operator: str) -> Intake | None:
+        """The operator's open intake, expiring it first if it has waited too long."""
+        it = self._intakes.get(operator)
+        if it is None or it.finished:
+            return None
+        now = self.clock.now()
+        if now - it.last_ts > INTAKE_TIMEOUT_S:
+            it.step = "expired"
+            self.store.audit(now, operator, "intake_expired", category=it.answers.get("category"), idle_s=round(now - it.last_ts))
+            return None
+        return it
+
+    def _unfinished_phrase(self, it: Intake) -> str:
+        cat = it.answers.get("category")
+        return f"The unfinished entry for {self._label(cat)}" if cat else "The unfinished symptom entry"
+
+    def start_intake(self, operator: str, categories: list[str] | None = None) -> Hint:
+        """Start a symptom intake. `categories`: symptoms the core found in the crew member's own
+        words; the first is logged now, the rest are queued. An intake already open is set
+        aside (not logged), and the crew member is told so."""
         self._check_crew(operator)
-        current = self._intakes.get(operator)
-        if current and not current.finished:
-            raise IntakeError("intake_active", f"an intake is already at step {current.step!r}")
-        self._intakes[operator] = Intake(owner=operator, started_ts=self.clock.now())
-        self.store.audit(self.clock.now(), operator, "intake_started")
-        return self._prompt("category")
+        now = self.clock.now()
+        preface = []
+        current = self._intake(operator)
+        if current is not None:
+            current.step = "set_aside"
+            self.store.audit(now, operator, "intake_set_aside", category=current.answers.get("category"))
+            preface.append(f"{self._unfinished_phrase(current)} was set aside and not logged.")
+        cats = [c for c in dict.fromkeys(categories or []) if c in self.profile.symptoms]
+        # Red flags first: they escalate as soon as they are named.
+        cats.sort(key=lambda c: not self.profile.symptoms[c].red_flag)
+        it = Intake(owner=operator, started_ts=now, last_ts=now)
+        self._intakes[operator] = it
+        self.store.audit(now, operator, "intake_started", categories=cats)
+        if not cats:
+            h = self._prompt("category")
+            return Hint(h.step, h.prompt, h.options, preface=" ".join(preface))
+        if len(cats) > 1:
+            names = [self._label(c) for c in cats]
+            preface.append(f"I heard {_join(names)}. I'll log them one at a time, starting with {names[0]}.")
+        it.queue = cats[1:]
+        hint = self._accept(it, operator, "category", cats[0], now)
+        if len(cats) > 1:  # the "I heard ..." preface already names the first symptom
+            return Hint(hint.step, hint.prompt, hint.options, hint.readouts, hint.done, " ".join(preface))
+        return Hint(hint.step, hint.prompt, hint.options, hint.readouts, hint.done, " ".join([*preface, hint.preface]))
 
     def intake_status(self, operator: str) -> dict:
-        it = self._intakes.get(operator)
-        return {"active": bool(it and not it.finished), "step": it.step if it else None}
+        it = self._intake(operator)
+        last = self._intakes.get(operator)
+        return {
+            "active": it is not None,
+            "step": it.step if it else (last.step if last else None),
+            "category": (it or last).answers.get("category") if (it or last) else None,
+            "queue": list(it.queue) if it else [],
+        }
 
     def answer_intake(self, operator: str, value: str, crew_id: str | None = None) -> Hint:
         """Answer the current step. `operator` is who is speaking; only the intake's owner may answer."""
         crew_id = crew_id or operator
-        it = self._intakes.get(crew_id)
+        last = self._intakes.get(crew_id)
+        it = self._intake(crew_id)
         now = self.clock.now()
-        if it is None or it.finished:
+        if it is None:
+            if last is not None and last.step == "expired":
+                raise IntakeError(
+                    "expired",
+                    f"{self._unfinished_phrase(last)} timed out after {int(INTAKE_TIMEOUT_S)} seconds without an answer "
+                    "and was not logged. Start a new one to log it.",
+                )
             raise IntakeError("no_intake", "no symptom intake in progress")
         if operator != it.owner:
             self.store.audit(now, operator, "intake_rejected", reason="not owner", owner=it.owner, step=it.step)
@@ -288,27 +356,28 @@ class HealthCore:
         except IntakeError as e:
             self.store.audit(now, operator, "intake_rejected", reason=str(e), step=it.step)
             raise
-        step = it.step
+        return self._accept(it, operator, it.step, parsed, now, raw=value)
+
+    def _accept(self, it: Intake, operator: str, step: str, parsed, now: float, raw: str = "") -> Hint:
         self.store.audit(now, operator, "intake_answer", step=step, value=parsed)
+        it.last_ts = now
         readouts: list[VerifiedUtterance] = []
 
         if step == "confirm":
             if not parsed:
-                it.step = "cancelled"
-                self.store.audit(now, operator, "intake_cancelled", at="confirm")
-                return Hint("cancelled", "Not logged. Start again whenever you like.", done=True)
-            a = it.answers
-            spec = self.profile.symptoms[a["category"]]
-            sid = self.store.add_symptom(
-                now, it.owner, a["category"], a["onset"], a["severity"], a["notes"], operator, spec.red_flag
-            )
-            it.step = "logged"
-            self.store.audit(now, operator, "symptom_logged", symptom_id=sid)
-            ro = self._emit(
-                R.symptom_logged(spec.label, self.profile.onset[a["onset"]], a["severity"], self.profile.severity_max),
-                "core",
-            )
-            return Hint("logged", "", readouts=[ro], done=True)
+                # "No" is a correction, not a cancellation (lab F32): ask what to change, or go
+                # straight to the part the crew member named.
+                part = part_in_words(raw)
+                if part is None:
+                    it.step = "correct"
+                    return self._prompt("correct")
+                return self._goto(it, part)
+            return self._log(it, operator, now)
+
+        if step == "correct":
+            if parsed == "cancel":
+                return self._cancel(it, operator, now)
+            return self._goto(it, parsed)
 
         it.answers[step] = parsed
         if step == "category" and self.profile.symptoms[parsed].red_flag:
@@ -318,21 +387,59 @@ class HealthCore:
             if esc_id is not None:
                 readouts.append(self._emit(R.escalation_raised(esc_id, f"{spec.label} reported", "raised"), "core"))
 
-        it.step = next_step(step)
+        it.step = "confirm" if it.correcting else next_step(step)
         if it.step == "confirm":
-            a = it.answers
-            spec = self.profile.symptoms[a["category"]]
-            readouts.append(
-                self._emit(
-                    R.symptom_confirm(
-                        spec.label, self.profile.onset[a["onset"]], a["severity"], self.profile.severity_max, a["notes"]
-                    ),
-                    "core",
-                )
-            )
+            readouts.append(self._readback(it))
             return Hint("confirm", "Ask the crew member to confirm: yes or no.", ["yes", "no"], readouts)
-        hint = self._prompt(it.step)
-        return Hint(hint.step, hint.prompt, hint.options, readouts)
+        hint = self._prompt(it.step, it.answers.get("category"))
+        named = f"Logging {self._label(parsed)}." if step == "category" and parsed != "other" else ""
+        return Hint(hint.step, hint.prompt, hint.options, readouts, preface=named)
+
+    def _readback(self, it: Intake) -> VerifiedUtterance:
+        a = it.answers
+        return self._emit(
+            R.symptom_confirm(self._label(a["category"]), self.profile.onset[a["onset"]], a["severity"], self.profile.severity_max, a["notes"]),
+            "core",
+        )
+
+    def _goto(self, it: Intake, part: str) -> Hint:
+        it.step, it.correcting = part, True
+        h = self._prompt(part, it.answers.get("category"))
+        return Hint(h.step, h.prompt, h.options, preface="Okay.")
+
+    def _log(self, it: Intake, operator: str, now: float) -> Hint:
+        a = it.answers
+        spec = self.profile.symptoms[a["category"]]
+        sid = self.store.add_symptom(now, it.owner, a["category"], a["onset"], a["severity"], a["notes"], operator, spec.red_flag)
+        it.step = "logged"
+        self.store.audit(now, operator, "symptom_logged", symptom_id=sid)
+        ro = self._emit(R.symptom_logged(spec.label, self.profile.onset[a["onset"]], a["severity"], self.profile.severity_max), "core")
+        return self._next_queued(it, operator, now, [ro])
+
+    def _next_queued(self, it: Intake, operator: str, now: float, readouts: list[VerifiedUtterance]) -> Hint:
+        """After one symptom is logged, go on to the next one the crew member named."""
+        if not it.queue:
+            return Hint("logged", "", readouts=readouts, done=True)
+        nxt = Intake(owner=it.owner, started_ts=now, last_ts=now, queue=it.queue[1:])
+        self._intakes[it.owner] = nxt
+        hint = self._accept(nxt, operator, "category", it.queue[0], now)
+        return Hint(hint.step, hint.prompt, hint.options, [*readouts, *hint.readouts], preface=f"Next: {self._label(it.queue[0])}.")
+
+    def _cancel(self, it: Intake, operator: str, now: float) -> Hint:
+        it.step = "cancelled"
+        self.store.audit(now, operator, "intake_cancelled", category=it.answers.get("category"), queued=it.queue)
+        also = f" Also not logged: {_join([self._label(c) for c in it.queue])}." if it.queue else ""
+        return Hint("cancelled", f"Not logged.{also} Start again whenever you like.", done=True)
+
+    def expire_intake(self, operator: str, reason: str) -> str | None:
+        """Set aside an open intake the conversation has moved on from. Returns what to tell the
+        crew member, or None if there was none."""
+        it = self._intake(operator)
+        if it is None:
+            return None
+        it.step = "set_aside"
+        self.store.audit(self.clock.now(), operator, "intake_set_aside", category=it.answers.get("category"), reason=reason)
+        return f"{self._unfinished_phrase(it)} was set aside and not logged. Say if you want to log it."
 
     def _raise_symptom(self, crew_id: str, category: str, reason: str, now: float) -> int | None:
         if self.store.open_escalation(crew_id, "symptom", category):
@@ -341,16 +448,31 @@ class HealthCore:
         self.store.audit(now, "core", "escalation_raised", escalation_id=esc_id, cause="symptom", category=category)
         return esc_id
 
-    def category_in_words(self, text: str) -> str | None:
-        """A symptom category named in the crew member's words (its label or a red-flag phrase), or None."""
-        t = " " + " ".join(text.lower().replace("’", "'").split()) + " "
+    @staticmethod
+    def _words_text(text: str) -> str:
+        """Lowercase words, apostrophes dropped ("couldn't" and "couldnt" match), padded with spaces."""
+        return " " + " ".join(re.sub(r"[^\w ]", " ", text.lower().replace("’", "").replace("'", "")).split()) + " "
+
+    @classmethod
+    def _w(cls, phrase: str) -> str:
+        return cls._words_text(phrase).strip()
+
+    def categories_in_words(self, text: str) -> list[str]:
+        """The symptom categories named in the crew member's words, in the order they said them."""
+        t = self._words_text(text)
+        found = []
         for cat, spec in self.profile.symptoms.items():
             if cat == "other":
                 continue
-            names = [spec.label.split(" or ")[0], cat.replace("_", " "), *spec.phrases]
-            if any(f" {n} " in t or f" {n}," in t or f" {n}." in t for n in names):
-                return cat
-        return None
+            names = [self._w(n) for n in (spec.label.split(" or ")[0], cat.replace("_", " "), *spec.phrases, *spec.words)]
+            hits = [t.find(f" {n} ") for n in names if f" {n} " in t]
+            if hits:
+                found.append((min(hits), cat))
+        return [c for _, c in sorted(found)]
+
+    def category_in_words(self, text: str) -> str | None:
+        cats = self.categories_in_words(text)
+        return cats[0] if cats else None
 
     def screen_words(self, crew_id: str, text: str) -> list[VerifiedUtterance]:
         """Deterministic red-flag check on what the crew member said (speech or typed).
@@ -378,13 +500,78 @@ class HealthCore:
                 break
         return out
 
+    # ---- check questions: yes/no asked by the core -----------------------------------
+    def check_in_words(self, crew_id: str, text: str) -> str | None:
+        """A red-flag check word in the crew member's words, without a red-flag phrase (speech
+        recognition drops words like "can't": "I feel like... breathe very well", lab F32).
+        The core then asks its own yes/no question. Negations do not skip a check: "not
+        breathing well" is a reason to ask. Names of vitals ("breathing rate") are ignored.
+        Returns the question to ask, or None."""
+        self._check_crew(crew_id)
+        t = self._words_text(text)
+        for spec in self.profile.vitals.values():
+            t = t.replace(f" {spec.label} ", " ")
+        for name in ("breathing rate", "breath rate", "heart rate", "blood pressure", "blood oxygen", "oxygen level"):
+            t = t.replace(f" {name} ", " ")
+        for cat, spec in self.profile.symptoms.items():
+            if not spec.check_words or self.store.open_escalation(crew_id, "symptom", cat):
+                continue
+            if any(f" {self._w(w)} " in t for w in spec.check_words):
+                return self._ask_check(crew_id, cat, "words")
+        return None
+
+    def _ask_check(self, crew_id: str, category: str, why: str) -> str:
+        now = self.clock.now()
+        self._checks[crew_id] = (category, now)
+        self.store.audit(now, "core", "check_asked", category=category, why=why)
+        return self.profile.symptoms[category].check_question
+
+    def check_after_escalation(self, esc_id: int) -> str:
+        """What the core asks after announcing an escalation: the related red flag's check
+        question for a vital (low oxygen: "Are you having trouble breathing?"), otherwise how
+        the crew member feels."""
+        e = next(x for x in self.store.escalations() if x.id == esc_id)
+        if e.cause == "vital":
+            rel = self.profile.vitals[e.cause_key].related_symptom
+            if rel and not self.store.open_escalation(e.crew_id, "symptom", rel):
+                return "How are you feeling? " + self._ask_check(e.crew_id, rel, f"escalation {esc_id}")
+        return "How are you feeling right now?"
+
+    def pending_check(self, crew_id: str) -> str | None:
+        c = self._checks.get(crew_id)
+        if c and self.clock.now() - c[1] <= CHECK_TIMEOUT_S:
+            return c[0]
+        return None
+
+    def answer_check(self, crew_id: str, text: str) -> tuple[str | None, list[VerifiedUtterance]]:
+        """The crew member's reply to a pending check question: ("yes", [escalation]), ("no", []),
+        or (None, []) if there was no check or the reply was not a yes or no. A hedge ("a bit",
+        "I think so") counts as yes, and so does a reply with both: it errs on escalating."""
+        cat = self.pending_check(crew_id)
+        self._checks.pop(crew_id, None)
+        if cat is None:
+            return None, []
+        t = self._words_text(text)
+        yes = re.search(r" (yes|yeah|yep|yup|a bit|a little|kind of|sort of|i think so|maybe|somewhat|i am|i do) ", t)
+        no = re.search(r" (no|nope|not really|im fine|i am fine|im okay|im ok|nah) ", t)
+        now = self.clock.now()
+        if not yes and not no:
+            self.store.audit(now, crew_id, "check_unanswered", category=cat)
+            return None, []
+        if no and not yes:
+            self.store.audit(now, crew_id, "check_answered", category=cat, answer="no")
+            return "no", []
+        self.store.audit(now, crew_id, "check_answered", category=cat, answer="yes")
+        spec = self.profile.symptoms[cat]
+        reason = f"{spec.label}: the crew member answered yes when the core asked"
+        esc_id = self._raise_symptom(crew_id, cat, reason, now)
+        return "yes", [self._emit(R.escalation_raised(esc_id, reason, "raised"), "core")] if esc_id else []
+
     def cancel_intake(self, operator: str) -> Hint:
-        it = self._intakes.get(operator)
-        if it is None or it.finished:
+        it = self._intake(operator)
+        if it is None:
             raise IntakeError("no_intake", "no symptom intake in progress")
-        it.step = "cancelled"
-        self.store.audit(self.clock.now(), operator, "intake_cancelled")
-        return Hint("cancelled", "Not logged.", done=True)
+        return self._cancel(it, operator, self.clock.now())
 
     def symptoms(self, crew_id: str = "CM-1", actor: str = "CM-1") -> list[VerifiedUtterance]:
         out = []

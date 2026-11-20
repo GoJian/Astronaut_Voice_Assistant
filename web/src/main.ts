@@ -119,6 +119,8 @@ function addSegment(li: HTMLLIElement, text: string): HTMLSpanElement {
 
 function system(text: string) {
   addMessage("system", text);
+  currentUser = null;
+  currentBot = null;
 }
 
 // ---------------------------------------------------------------------------------
@@ -300,6 +302,7 @@ async function connect() {
           li.classList.add("core-question");
           li.querySelector(".meta")!.innerHTML = '<span class="badge model" title="The mission core\'s own question, read verbatim">CORE QUESTION</span>';
           currentBot = null;
+          currentUser = null; // the crew member's reply is a new turn, shown after the question
         }
         else if (data.type === "choana-guard") {
           addMessage(

@@ -44,7 +44,7 @@ def assert_grounded(ro: VerifiedUtterance) -> None:
 
 def test_profile_loads_and_is_versioned():
     p = load_profile()
-    assert p.ref == "crew-health@0.2"
+    assert p.ref == "crew-health@0.3"
     assert {"heart_rate", "spo2", "temp_c"} <= set(p.vitals)
     assert any(s.red_flag for s in p.symptoms.values())
 
@@ -228,11 +228,11 @@ def test_unknown_operator_cannot_start(core):
         core.start_intake("intruder")
 
 
-def test_one_intake_at_a_time(core):
-    core.start_intake("CM-1")
-    with pytest.raises(IntakeError) as e:
-        core.start_intake("CM-1")
-    assert e.value.code == "intake_active"
+def test_a_new_intake_sets_the_open_one_aside(core):
+    core.start_intake("CM-1", ["sleep_problem"])
+    h = core.start_intake("CM-1")  # a new symptom: the open entry is set aside, not logged
+    assert h.preface == "The unfinished entry for trouble sleeping was set aside and not logged."
+    assert h.step == "category" and not core.store.symptoms("CM-1")
 
 
 def test_answer_without_intake(core):
@@ -269,7 +269,7 @@ def test_every_readout_is_grounded_and_stored(core):
     for ro in out:
         assert_grounded(ro)
         stored = core.store.readout(ro.provenance_id)
-        assert stored and stored["text"] == ro.text and stored["profile_ref"] == "crew-health@0.2"
+        assert stored and stored["text"] == ro.text and stored["profile_ref"] == "crew-health@0.3"
     logged = {e["detail"].get("provenance_id") for e in core.store.audit_log(10_000) if e["action"] == "readout"}
     assert {ro.provenance_id for ro in out} <= logged
 
@@ -602,3 +602,17 @@ def test_measure_tool():
     c.clock.advance(31)
     t.call("get_vital", {"kind": "bp_sys"})  # any call syncs the simulator, which completes it
     assert c.store.measurements("CM-1", "complete")
+
+
+@pytest.mark.parametrize("said,n", [("I'd say a 4 out of 10", 4), ("Maybe one", 1), ("seven of ten", 7)])
+def test_severity_from_crew_words(said, n):
+    from choana.core.intake import parse_answer
+
+    assert parse_answer(load_profile(), "severity", said) == n
+
+
+@pytest.mark.parametrize("said", ["None", "Nothing else.", "No, that's it", "nope"])
+def test_no_notes_in_crew_words(said):
+    from choana.core.intake import parse_answer
+
+    assert parse_answer(load_profile(), "notes", said) == ""
