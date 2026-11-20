@@ -119,7 +119,9 @@ class HealthTools:
         c, op = self.core, self.operator
         if name == "get_vitals":
             # Open escalations come first: they matter more than any single value.
-            rows = [*c.escalations(op, op, open_only=True), c.vitals_overview(op, op)]
+            # Open escalations first, but each is read in full only once (lab F33); after that a
+            # short reminder, and none if it was mentioned in the last minute.
+            rows = [*c.open_escalation_readouts(op, op, remind_after_s=60), c.vitals_overview(op, op)]
             return {"kind": "readouts", "readouts": [r.to_dict() for r in rows]}
         if name == "get_vital":
             return c.vital(a["kind"], op, op).to_dict()

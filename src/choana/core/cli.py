@@ -69,7 +69,9 @@ class TextUI:
         if isinstance(items, VerifiedUtterance):
             items = [items]
         for ro in items:
-            self.say(f"  [VERIFIED {ro.provenance_id}] {ro.text}")
+            # The escalation number is not spoken, but the medical officer acknowledges by it.
+            num = f"#{ro.values['escalation_id']} " if "escalation_id" in ro.values else ""
+            self.say(f"  [VERIFIED {ro.provenance_id}] {num}{ro.text}")
 
     def show_hint(self, h: Hint) -> None:
         self.show(h.readouts)

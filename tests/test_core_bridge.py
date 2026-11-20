@@ -246,7 +246,7 @@ def test_bridge_announces_new_escalations_once():
         task.cancel()
 
     asyncio.run(run())
-    assert len([t for t in rec.spoken if t.startswith("Escalation 1")]) == 1
+    assert len([t for t in rec.spoken if t.startswith("Escalated to the crew medical officer")]) == 1
 
 
 def test_open_escalations_are_announced_at_session_start():
@@ -264,7 +264,8 @@ def test_open_escalations_are_announced_at_session_start():
 
     asyncio.run(run())
     # Announced, then the core checks on the crew member about the related red flag.
-    assert [t.split(" to ")[0] for t in rec.spoken] == ["Escalation 1", "How are you feeling? Are you having trouble breathing?"]
+    assert [t.split(" to ")[0] for t in rec.spoken] == ["Escalated", "How are you feeling? Are you having trouble breathing?"]
+    assert "blood oxygen" in rec.spoken[0]
 
 
 def test_completed_measurements_are_read_out_once_and_old_ones_not():
@@ -449,7 +450,7 @@ def test_garbled_breathing_complaint_makes_the_core_ask_and_yes_escalates():
     plan = bridge.plan_turn(msgs(BREATHING_SAID, "Yes."))
     assert plan.run_llm is True
     [ro] = plan.readouts
-    assert ro["text"].startswith("Escalation 1 to the crew medical officer: difficulty breathing")
+    assert ro["text"] == "Escalated to the crew medical officer: difficulty breathing, confirmed by the crew member when asked. Not yet acknowledged."
     assert core.store.open_escalation("CM-1", "symptom", "breathing_difficulty")
 
 
@@ -478,6 +479,7 @@ def test_an_intake_the_conversation_left_is_set_aside_not_filled_with_a_new_comp
         asyncio.run(bridge.call("answer_symptom_intake", {"answer": answer}))
     assert core.intake_status("CM-1")["step"] == "notes"
     for said in ["How am I doing?", "Measure my blood pressure", "What do you think it is?"]:
+        core.clock.advance(20)
         turns.append(said)
         plan = bridge.plan_turn(msgs(*turns))
     assert plan.say == ["The unfinished entry for trouble sleeping was set aside and not logged. Say if you want to log it."]
@@ -589,7 +591,7 @@ def test_speaking_first_does_not_silence_an_open_escalation():
         task.cancel()
 
     asyncio.run(run())
-    assert rec.spoken[0].startswith("Escalation 1 to the crew medical officer: blood oxygen saturation")
+    assert rec.spoken[0].startswith("Escalated to the crew medical officer: blood oxygen saturation")
     assert rec.spoken[1] == "How are you feeling? Are you having trouble breathing?"
 
 
@@ -600,3 +602,53 @@ def test_logging_right_after_a_yes_to_a_check_uses_that_symptom():
     say(bridge, BREATHING_SAID, "A little, yes.")
     r = asyncio.run(bridge.call("start_symptom_intake", {}))
     assert r["step"] == "onset" and rec.spoken[-1].startswith("Logging difficulty breathing. When did it start")
+
+
+def test_fragmented_speech_does_not_set_an_intake_aside():
+    """Live (lab F33): hesitant speech arrived as three short turns within seconds."""
+    core, _rec, bridge = make_bridge()
+    turns = ["I have a headache, log it"]
+    say(bridge, *turns)
+    asyncio.run(bridge.call("start_symptom_intake", {}))
+    for said in ["Um.", "So", "A few hours ago"]:
+        core.clock.advance(3)
+        turns.append(said)
+        plan = bridge.plan_turn(msgs(*turns))
+    assert plan.say == [] and core.intake_status("CM-1")["active"]
+
+
+def run_watcher(bridge, seconds=3.1):
+    async def run():
+        task = asyncio.create_task(bridge.watch_escalations(interval=0.01))
+        await asyncio.sleep(seconds)
+        task.cancel()
+
+    asyncio.run(run())
+
+
+def test_an_escalation_is_read_in_full_once_then_briefly_reminded():
+    """Live (lab F33): each reconnect, and each 'how am I doing', re-read every escalation."""
+    core = HealthCore(clock=VirtualClock(T0))
+    core.ingest("spo2", 85)
+    core.screen_words("CM-1", "I can't breathe")
+    first = Recorder()
+    run_watcher(CoreBridge(HealthTools(core, "CM-1"), first.speak, first.send))
+    assert [t.split(":")[0] for t in first.spoken[:2]] == ["Escalated to the crew medical officer"] * 2
+    # "How am I doing?" right after: the overview alone; the escalations were just announced.
+    ros = readouts_of(HealthTools(core, "CM-1").call("get_vitals"))
+    assert [r["template_id"] for r in ros] == ["vitals.overview"]
+    # Reconnect a minute later: nothing is re-read.
+    core.clock.advance(60)
+    again = Recorder()
+    run_watcher(CoreBridge(HealthTools(core, "CM-1"), again.speak, again.send))
+    assert again.spoken == []
+    # "How am I doing?" a minute on: one short reminder line, then the overview.
+    ros = readouts_of(HealthTools(core, "CM-1").call("get_vitals"))
+    assert [r["template_id"] for r in ros] == ["escalation.reminder", "vitals.overview"]
+    # After 10 minutes, a reconnect gets one short reminder, with no values and no follow-up.
+    core.clock.advance(600)
+    later = Recorder()
+    run_watcher(CoreBridge(HealthTools(core, "CM-1"), later.speak, later.send))
+    assert later.spoken == [
+        "Still open with the crew medical officer, not yet acknowledged: low blood oxygen saturation and difficulty breathing."
+    ]

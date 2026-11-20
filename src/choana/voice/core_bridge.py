@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 
 from loguru import logger
 
+from choana.core.health import REMIND_AFTER_S
 from choana.core.intake import NO, YES
 from choana.core.tools import HealthTools, readouts_of
 
@@ -172,7 +173,10 @@ def result_for_llm(result: dict) -> dict:
 # ---- pipeline glue ------------------------------------------------------------------------
 
 CREW_WORD_STEPS = ("onset", "severity", "notes", "confirm", "correct")
-INTAKE_IDLE_TURNS = 3  # user turns without intake progress before an open intake is set aside
+# An open intake is set aside after this many user turns AND this long without progress.
+# Turns alone were too fragile: hesitant speech arrives as several short turns (lab F33).
+INTAKE_IDLE_TURNS = 3
+INTAKE_IDLE_S = 45.0
 
 
 @dataclass
@@ -201,15 +205,12 @@ class CoreBridge:
         self._intake_start_turn = 0  # user turn in which the current intake started
         self._intake_answers = 0  # intake answers accepted since then
         self._last_intake_turn = 0  # user turn of the last intake progress
+        self._last_intake_ts = 0.0  # and when it was
         self.recent_user_text: list[str] = []  # the last two user messages
         self.context = None  # the LLM context, once the first user turn passes the tap
         self._check_turn = -1  # user turn that answered a core check question
         self._checked_yes: str | None = None  # the red flag they said yes to, in that turn
         self._screened_turns = 0
-        # Acknowledged escalations are history; open ones are announced when the session starts.
-        self._seen_escalations: set[int] = {
-            e.id for e in tools.core.store.escalations(tools.operator) if e.status != "raised"
-        }
         # Measurements finished before the session are history; later ones are read out.
         self._seen_measurements: set[int] = {
             m.id for m in tools.core.store.measurements(tools.operator, "complete", limit=100000)
@@ -277,6 +278,7 @@ class CoreBridge:
                 and answer is None  # not while the core is checking on a red flag
                 and core.intake_status(op)["active"]
                 and self.user_turns - self._last_intake_turn >= INTAKE_IDLE_TURNS
+                and core.clock.now() - self._last_intake_ts >= INTAKE_IDLE_S
                 and (notice := core.expire_intake(op, f"{INTAKE_IDLE_TURNS} turns without an answer")) is not None
             ):
                 plan.say.insert(0, notice)
@@ -292,12 +294,12 @@ class CoreBridge:
         self.recent_user_text = users[-2:]
 
     def _mark_spoken(self, readouts: list[dict]) -> None:
-        """Escalations spoken here need no announcement by the watcher. Only those actually
-        spoken: marking every escalation seen silenced one still waiting to be announced at
-        session start when the crew member spoke first (lab F32)."""
-        self._seen_escalations |= {
+        """Escalations spoken here are not announced again (the core keeps track, across
+        sessions). Only those actually spoken: marking every escalation seen silenced one still
+        waiting to be announced when the crew member spoke first (lab F32)."""
+        self.tools.core.mark_announced(
             int(r["values"]["escalation_id"]) for r in readouts if r.get("template_id") == "escalation.status"
-        }
+        )
 
     def tell_llm(self, readouts: list[dict]) -> None:
         """Note in the LLM context what the core has just said aloud, so the LLM's next reply
@@ -374,6 +376,7 @@ class CoreBridge:
             elif name == "answer_symptom_intake":
                 self._intake_answers += 1
             self._last_intake_turn = self.user_turns
+            self._last_intake_ts = core.clock.now()
         logger.info(f"[{self.session_id}] tool {name}({args}) -> {result.get('kind')} {result.get('code', '')}")
         await self.deliver(readouts_of(result), tell_llm=False)
         if (question := intake_question(result)) is not None:
@@ -415,25 +418,28 @@ class CoreBridge:
 
     async def _watch(self, interval: float) -> None:
         core, op = self.tools.core, self.tools.operator
-        first = True
+        first = first_pass = True
         while True:
             await asyncio.sleep(3.0 if first else interval)  # let the greeting start first
             first = False
             self.tools.sync()
             with self.tools.lock:
-                new = [e for e in core.store.escalations(op, "raised") if e.id not in self._seen_escalations]
-                readouts = [core.escalation_readout(e.id, "core").to_dict() for e in new]
+                # Each escalation is read in full once (across sessions); at session start, those
+                # already heard get one short reminder, at most every 10 minutes (lab F33).
+                remind = REMIND_AFTER_S if first_pass else float("inf")
+                readouts = [r.to_dict() for r in core.open_escalation_readouts(op, "core", remind_after_s=remind)]
                 done = [m for m in core.store.measurements(op, "complete") if m.id not in self._seen_measurements]
                 results = [core.measurement_readout(m.id, "core").to_dict() for m in done]
-            for e in new:
-                self._seen_escalations.add(e.id)
+            first_pass = False
+            new = [int(r["values"]["escalation_id"]) for r in readouts if r["template_id"] == "escalation.status"]
             if readouts:
-                logger.info(f"[{self.session_id}] announcing {len(readouts)} new escalation(s)")
+                logger.info(f"[{self.session_id}] announcing {len(new)} new escalation(s), {len(readouts) - len(new)} reminder(s)")
                 await self.deliver(readouts)
-                # Then the core checks on the crew member (lab F32): for low oxygen, "How are
-                # you feeling? Are you having trouble breathing?"
+            if new:
+                # Then the core checks on the crew member, once per new escalation (lab F32): for
+                # low oxygen, "How are you feeling? Are you having trouble breathing?"
                 with self.tools.lock:
-                    follow = core.check_after_escalation(new[-1].id)
+                    follow = core.check_after_escalation(new[-1])
                 await self.send_to_client({"type": "choana-prompt", "step": "check", "text": follow})
                 await self.speak_plain(follow)
             self._seen_measurements |= {m.id for m in done}

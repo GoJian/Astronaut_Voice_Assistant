@@ -395,7 +395,7 @@ def test_text_ui_runs_without_network_or_llm(monkeypatch):
     for line in ["advance 30m", "vital spo2", "symptom", "headache", "hours", "3", "none", "yes", "ack 1", "role cmo", "ack 1", "summary"]:
         assert ui.handle(line)
     text = out.getvalue()
-    assert "Escalation 1" in text and "Not yet acknowledged" in text
+    assert "#1 Escalated to the crew medical officer" in text and "Not yet acknowledged" in text
     assert "refused: only the crew medical officer" in text
     assert "Acknowledged." in text and "Logged: headache" in text
 

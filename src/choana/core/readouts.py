@@ -148,8 +148,16 @@ def vital_trend(spec: VitalSpec, window_s: float, values: list[float], latest_ag
 def escalation_raised(esc_id: int, reason: str, status: str) -> Rendered:
     # Status is stated as it is. There is no real recipient, so nothing is ever "delivered".
     state = "Not yet acknowledged." if status == "raised" else "Acknowledged."
+    # The id is in the values (and on the panel), not spoken: it added words, not meaning.
     v = {"escalation_id": str(esc_id), "reason": reason, "status": status}
-    return "escalation.status", f"Escalation {esc_id} to the crew medical officer: {reason}. {state}", v
+    return "escalation.status", f"Escalated to the crew medical officer: {reason}. {state}", v
+
+
+def escalation_reminder(names: list[str]) -> Rendered:
+    """One short line for escalations already read out in full: no reasons, no values."""
+    v = {"count": str(len(names)), "names": "; ".join(names)}
+    joined = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+    return "escalation.reminder", f"Still open with the crew medical officer, not yet acknowledged: {joined}.", v
 
 
 def symptom_logged(label: str, onset_phrase: str, severity: int, sev_max: int) -> Rendered:

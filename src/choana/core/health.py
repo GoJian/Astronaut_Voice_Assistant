@@ -24,6 +24,7 @@ from choana.core.profile import Profile, VitalSpec, load_profile
 from choana.core.readouts import Hint, VerifiedUtterance
 from choana.core.store import Reading, Store
 
+REMIND_AFTER_S = 600.0  # an open escalation read out in full is then only briefly reminded, at most this often
 CHECK_TIMEOUT_S = 60.0  # a check question not answered within this is dropped
 FUTURE_TOLERANCE_S = 5.0  # a reading stamped further in the future than this is rejected
 CMO = "cmo"
@@ -48,6 +49,7 @@ class HealthCore:
         self.crew = crew or {"CM-1": "Crew member 1 (fictional)"}
         self._intakes: dict[str, Intake] = {}
         self._checks: dict[str, tuple[str, float]] = {}  # crew_id -> (red-flag category, asked at)
+        self._announced: dict[int, float] = {}  # escalation id -> when last read out (full or reminder)
 
     # ---- helpers --------------------------------------------------------------------
     def _spec(self, kind: str) -> VitalSpec:
@@ -493,7 +495,7 @@ class HealthCore:
                 before = t[max(0, i - 24) : i].split()[-3:]
                 if any(w in ("no", "not", "don't", "dont", "never", "without", "haven't", "isn't") for w in before):
                     continue
-                reason = f'possible {spec.label}: the crew member said "{phrase}"'
+                reason = f'possible {spec.label}, from the words "{phrase}"'
                 esc_id = self._raise_symptom(crew_id, cat, reason, now)
                 if esc_id is not None:
                     out.append(self._emit(R.escalation_raised(esc_id, reason, "raised"), "core"))
@@ -563,7 +565,7 @@ class HealthCore:
             return "no", []
         self.store.audit(now, crew_id, "check_answered", category=cat, answer="yes")
         spec = self.profile.symptoms[cat]
-        reason = f"{spec.label}: the crew member answered yes when the core asked"
+        reason = f"{spec.label}, confirmed by the crew member when asked"
         esc_id = self._raise_symptom(crew_id, cat, reason, now)
         return "yes", [self._emit(R.escalation_raised(esc_id, reason, "raised"), "core")] if esc_id else []
 
@@ -591,6 +593,34 @@ class HealthCore:
         """'No symptoms on record.' and the like: an empty answer is still a verified answer."""
         texts = {"symptoms": "No symptoms on record.", "escalations": "No escalations on record."}
         return self._emit((f"list.empty.{what}", texts[what], {}), actor)
+
+    # ---- announcing open escalations, without repeating them (lab F33) ---------------
+    def mark_announced(self, esc_ids) -> None:
+        now = self.clock.now()
+        for i in esc_ids:
+            self._announced[int(i)] = now
+
+    def _short_name(self, e) -> str:
+        if e.cause == "vital":
+            spec = self.profile.vitals[e.cause_key]
+            return f"{'low' if 'below' in e.reason else 'high'} {spec.label}"
+        return self.profile.symptoms[e.cause_key].label
+
+    def unannounced_escalations(self, crew_id: str):
+        return [e for e in self.store.escalations(crew_id, "raised") if e.id not in self._announced]
+
+    def open_escalation_readouts(self, crew_id: str, actor: str = "core", remind_after_s: float = REMIND_AFTER_S) -> list[VerifiedUtterance]:
+        """Open escalations, said once in full; after that one short reminder line, at most every
+        `remind_after_s` (0: always). Marks what it returns as announced."""
+        now = self.clock.now()
+        open_ = self.store.escalations(crew_id, "raised")
+        new = [e for e in open_ if e.id not in self._announced]
+        old = [e for e in open_ if e.id in self._announced and now - self._announced[e.id] >= remind_after_s]
+        out = [self._emit(R.escalation_raised(e.id, e.reason, e.status), actor) for e in new]
+        if old:
+            out.append(self._emit(R.escalation_reminder([self._short_name(e) for e in old]), actor))
+        self.mark_announced(e.id for e in [*new, *old])
+        return out
 
     def escalation_readout(self, esc_id: int, actor: str = "core") -> VerifiedUtterance:
         match = [e for e in self.store.escalations() if e.id == esc_id]
