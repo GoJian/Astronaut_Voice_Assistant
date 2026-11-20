@@ -5,7 +5,7 @@
   CHOANA_ASR_URL        default ws://localhost:8080
   CHOANA_TTS_URL        default http://localhost:8001
   CHOANA_TTS            magpie (default) | kokoro (CPU fallback; needs pipecat-ai[kokoro])
-  CHOANA_VOICE          default Magpie voice: aria, sofia, john, jason, leo
+  CHOANA_VOICE          default Magpie voice: aria, sofia, leo, jason, john
   CHOANA_TTS_CFG        1 (default) | 0: Magpie classifier-free guidance
   CHOANA_MAX_TOKENS     cap on reply length in tokens (default 160)
   CHOANA_RUN_LABEL      free-text label written with each latency record
@@ -24,7 +24,18 @@ from dotenv import load_dotenv
 
 load_dotenv(override=False)
 
-VOICES = ["aria", "sofia", "john", "jason", "leo"]
+VOICES = ["aria", "sofia", "leo", "jason", "john"]
+
+# Measured, not assumed from the names: median F0 (pYIN) of two test sentences per voice,
+# 2026-11-20 (lab notebook F15). Leo's name reads as male, but its pitch sits with Aria's
+# and Sofia's. Clients show this so a voice's name does not mislead.
+VOICE_INFO = {
+    "aria": {"pitch": "higher", "f0_hz": 179},
+    "sofia": {"pitch": "higher", "f0_hz": 196},
+    "leo": {"pitch": "higher", "f0_hz": 198},
+    "jason": {"pitch": "lower", "f0_hz": 113},
+    "john": {"pitch": "lower", "f0_hz": 114},
+}
 
 
 def _env(name: str, default: str) -> str:

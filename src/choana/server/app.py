@@ -39,7 +39,7 @@ from pipecat.transports.smallwebrtc.request_handler import (
 )
 from pipecat.transports.smallwebrtc.transport import SmallWebRTCTransport
 
-from choana.config import VOICES, Config
+from choana.config import VOICE_INFO, VOICES, Config
 from choana.voice.bot import SessionOptions, run_pipeline
 
 CFG = Config()
@@ -124,7 +124,7 @@ async def status():
 
 @app.get("/api/config")
 async def config():
-    return {"voices": VOICES, "default_voice": CFG.voice, "llm_model": CFG.llm_model, "tts_engine": CFG.tts_engine}
+    return {"voices": VOICES, "voice_info": VOICE_INFO, "default_voice": CFG.voice, "llm_model": CFG.llm_model, "tts_engine": CFG.tts_engine}
 
 
 if WEB_DIR.is_dir():

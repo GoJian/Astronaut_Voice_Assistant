@@ -33,7 +33,29 @@ from speech_server.chunking import chunk_for_tts, normalize_for_speech
 from speech_server.magpie_stream import StreamingMagpie
 
 DEFAULT_MODEL = "nvidia/magpie_tts_multilingual_357m"
-VOICES = {"john": 0, "sofia": 1, "aria": 2, "jason": 3, "leo": 4}
+# Voice name -> baked speaker index. The checkpoint's own speakers.json is the source of
+# truth (read at startup by load_speaker_map); this fallback was checked against it.
+# NeMo's voice-agent example uses a different order (John 0, Sofia 1, Aria 2, ...) that
+# does NOT match this checkpoint: with it, "aria" played John's voice.
+VOICES = {"aria": 0, "jason": 1, "john": 2, "leo": 3, "sofia": 4}
+
+
+def load_speaker_map(model_name: str) -> dict[str, int] | None:
+    """Read {name: index} from the speakers.json packed inside the .nemo checkpoint."""
+    import json
+    import tarfile
+
+    from huggingface_hub import hf_hub_download
+
+    try:
+        path = hf_hub_download(model_name, model_name.split("/")[-1] + ".nemo")
+        with tarfile.open(path) as tar:
+            member = next(m for m in tar.getmembers() if m.name.endswith("speakers.json"))
+            raw = json.load(tar.extractfile(member))
+        return {name.lower(): int(idx) for name, idx in raw.items()}
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"Could not read the checkpoint's speaker map ({e}); using the built-in one")
+        return None
 FADE_MS = 8  # tiny fades at chunk edges avoid clicks between chunks
 
 
@@ -42,6 +64,13 @@ class MagpieTTS:
         from nemo.collections.tts.models import MagpieTTSModel
 
         logger.info(f"Loading {model_name}")
+        speakers = load_speaker_map(model_name)
+        if speakers:
+            if speakers != VOICES:
+                logger.warning(f"Checkpoint speaker map {speakers} differs from the built-in {VOICES}; using the checkpoint's")
+            VOICES.clear()
+            VOICES.update(speakers)
+        logger.info(f"Voices: {VOICES}")
         self.model = MagpieTTSModel.from_pretrained(model_name).cuda().eval()
         self.sample_rate = int(getattr(self.model, "sample_rate", 22050))
         self._fade = np.linspace(0.0, 1.0, int(self.sample_rate * FADE_MS / 1000), dtype=np.float32)

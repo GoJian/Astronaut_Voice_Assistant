@@ -341,9 +341,16 @@ async function pollStatus() {
 async function loadConfig() {
   try {
     const c = await (await fetch("/api/config")).json();
-    voiceSelect.innerHTML = (c.voices as string[]).map((v) => `<option ${v === c.default_voice ? "selected" : ""}>${v}</option>`).join("");
+    const info = (c.voice_info ?? {}) as Record<string, { pitch: string; f0_hz: number }>;
+    voiceSelect.innerHTML = (c.voices as string[])
+      .map((v) => {
+        const i = info[v];
+        const label = `${v[0].toUpperCase()}${v.slice(1)}${i ? ` · ${i.pitch} voice (~${i.f0_hz} Hz)` : ""}`;
+        return `<option value="${v}" ${v === c.default_voice ? "selected" : ""}>${label}</option>`;
+      })
+      .join("");
   } catch {
-    voiceSelect.innerHTML = "<option>aria</option>";
+    voiceSelect.innerHTML = '<option value="aria">Aria</option>';
   }
 }
 

@@ -16,7 +16,7 @@ Pipecat publishes RTVI client SDKs for the web (`@pipecat-ai/client-js` with `@p
 | `POST` | `/api/offer` | WebRTC offer. Body `{sdp, type, pc_id?, restart_pc?, request_data?}` returns `{sdp, type, pc_id}`. A new `pc_id` starts a voice session. `request_data` may hold `{voice, greet}`. |
 | `PATCH` | `/api/offer` | Trickle ICE: `{pc_id, candidates: [{candidate, sdp_mid, sdp_mline_index}]}` |
 | `GET` | `/api/status` | `{services: {llm, asr, tts: {ok, ms, url}}, sessions: {active, max}, llm_model}` |
-| `GET` | `/api/config` | `{voices, default_voice, llm_model, tts_engine}` |
+| `GET` | `/api/config` | `{voices, voice_info, default_voice, llm_model, tts_engine}`. `voice_info[name]` is `{pitch: "higher"\|"lower", f0_hz}`, measured from the voice; don't infer anything from the names. |
 | `GET` | `/` | the web UI (static files from `web/dist`) |
 
 `POST /api/offer` returns **429** when `CHOANA_MAX_SESSIONS` sessions (default 2) are already active. The speech servers handle one utterance at a time, so more concurrent sessions would queue each other.
