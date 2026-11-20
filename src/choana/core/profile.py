@@ -36,6 +36,7 @@ class SymptomSpec:
     category: str
     label: str
     red_flag: bool
+    phrases: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -82,7 +83,13 @@ def load_profile(path: str | Path = DEFAULT_PROFILE) -> Profile:
             raise ValueError(f"{kind}: ranges must nest (plausible ⊇ critical ⊇ normal)")
         vitals[kind] = spec
     symptoms = {
-        c: SymptomSpec(category=c, label=s["label"], red_flag=bool(s["red_flag"])) for c, s in raw["symptoms"].items()
+        c: SymptomSpec(
+            category=c,
+            label=s["label"],
+            red_flag=bool(s["red_flag"]),
+            phrases=tuple(p.lower() for p in s.get("phrases", [])),
+        )
+        for c, s in raw["symptoms"].items()
     }
     return Profile(
         id=raw["id"],

@@ -22,7 +22,7 @@ import aiohttp
 from aiortc import RTCPeerConnection, RTCSessionDescription
 
 sys.path.insert(0, str(Path(__file__).parent))
-from webrtc_smoke import Client, MicTrack, is_type  # noqa: E402
+from webrtc_smoke import Client, MicTrack, is_type
 
 DEFAULT = [
     "My stomach isn't feeling great.",
@@ -59,6 +59,8 @@ def render(client: Client, since: float) -> None:
                 print(f"    MODEL     {d['text'].strip()}")
         elif m.get("type") == "server-message" and d.get("type") == "choana-readout":
             print(f"    VERIFIED  {d['text']}  [{d['provenance_id']}]")
+        elif m.get("type") == "server-message" and d.get("type") == "choana-prompt":
+            print(f"    CORE      {d['text']}")
         elif m.get("type") == "server-message" and d.get("type") == "choana-guard":
             print(f"    GUARD     blocked {d['blocked']!r}")
 

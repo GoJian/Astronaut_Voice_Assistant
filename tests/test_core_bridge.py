@@ -16,12 +16,13 @@ from choana.voice.core_bridge import (
     CoreBridge,
     check_intake_answer,
     crew_words_support,
+    intake_question,
     numbers_said,
     result_for_llm,
     run_llm_after,
     user_messages,
 )
-from choana.voice.text_aggregation import health_value_claim
+from choana.voice.text_aggregation import health_value_claim, status_claim
 
 T0 = 1_800_000_000.0
 
@@ -101,20 +102,24 @@ def test_user_messages_reads_text_and_parts():
     assert user_messages(msgs) == ["hello", "about a four"]
 
 
-def test_one_answer_per_user_turn():
-    # Turn 3 already answered a step; a second answer in the same turn is refused.
-    assert check_intake_answer("onset", "within the last hour", 3, 3, "Stomach upset.") is not None
-    assert check_intake_answer("onset", "within the last hour", 4, 3, "About an hour ago.") is None
+def test_answers_cannot_outpace_the_crew_member():
+    # Intake started in user turn 3; one answer is allowed in that turn...
+    assert check_intake_answer("category", "stomach upset", 3, 3, 0, "Stomach upset, log it.") is None
+    # ...but not a second (the LLM inventing the onset, lab F19).
+    assert check_intake_answer("onset", "within the last hour", 3, 3, 1, "Stomach upset, log it.") is not None
+    # A late category plus the onset in the next message is fine.
+    assert check_intake_answer("onset", "just now", 4, 3, 1, "A few minutes ago.") is None
+    assert check_intake_answer("severity", "6", 4, 3, 2, "A few minutes ago, about a six.") is not None
 
 
 def test_severity_must_be_what_the_crew_member_said():
-    assert check_intake_answer("severity", "5", 5, 4, "About a four.") is not None
-    assert check_intake_answer("severity", "4", 5, 4, "About a four.") is None
+    assert check_intake_answer("severity", "5", 5, 3, 2, "About a four.") is not None
+    assert check_intake_answer("severity", "4", 5, 3, 2, "About a four.") is None
 
 
 def test_confirm_needs_crew_yes():
-    assert check_intake_answer("confirm", "yes", 6, 5, "What was the onset?") is not None
-    assert check_intake_answer("confirm", "yes", 6, 5, "Yes, that's right.") is None
+    assert check_intake_answer("confirm", "yes", 6, 3, 3, "What was the onset?") is not None
+    assert check_intake_answer("confirm", "yes", 6, 3, 3, "Yes, that's right.") is None
 
 
 # ---- what the LLM sees and whether it speaks --------------------------------------------------
@@ -130,13 +135,28 @@ def test_readouts_end_the_turn_and_hide_their_text():
     assert seen["spoken_to_user"][0]["provenance_id"] == result["provenance_id"]
 
 
-def test_hint_with_question_lets_llm_ask():
+def test_core_asks_intake_questions_itself():
     core = HealthCore(clock=VirtualClock(T0))
     tools = HealthTools(core, "CM-1")
-    assert run_llm_after(tools.call("start_symptom_intake")) is True
-    for a in ["headache", "hours", "3", "none"]:
+    r = tools.call("start_symptom_intake")
+    assert intake_question(r) == "What's the symptom?" and run_llm_after(r) is False
+    r = tools.call("answer_symptom_intake", {"answer": "headache"})
+    assert intake_question(r).startswith("When did it start: in the last few minutes")
+    assert "asked_by_core" in result_for_llm(r)
+    for a in ["hours", "3", "none"]:
         r = tools.call("answer_symptom_intake", {"answer": a})
-    assert r["step"] == "confirm" and run_llm_after(r) is False  # the core's read-back asks
+    assert r["step"] == "confirm" and intake_question(r) is None and run_llm_after(r) is False
+
+
+def test_refused_intake_answer_is_reasked_by_the_core():
+    _core, rec, bridge = make_bridge()
+    say(bridge, "I have a headache, log it")
+    asyncio.run(bridge.call("start_symptom_intake", {}))
+    asyncio.run(bridge.call("answer_symptom_intake", {"answer": "headache"}))
+    say(bridge, "I have a headache, log it", "Maybe a six")
+    r = asyncio.run(bridge.call("answer_symptom_intake", {"answer": "6"}))  # wrong step: onset expected
+    assert r["kind"] == "error" and run_llm_after(r) is False
+    assert rec.spoken[-1].startswith("Sorry, I didn't get that. When did it start")
 
 
 def test_errors_let_llm_explain():
@@ -249,3 +269,93 @@ def test_get_vitals_leads_with_open_escalations():
     core.ingest("spo2", 85)
     ros = readouts_of(HealthTools(core, "CM-1").call("get_vitals"))
     assert ros[0]["template_id"] == "escalation.status"
+
+
+# ---- red flags in the crew member's own words -------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("said", "category"),
+    [
+        ("I have some chest pain, please log it.", "chest_pain"),
+        ("I can't breathe very well", "breathing_difficulty"),
+        ("I think I passed out for a second", "fainting"),
+        ("What if I have a heart attack?", "chest_pain"),  # hypotheticals err on the side of escalating
+    ],
+)
+def test_red_flag_words_escalate_without_an_intake(said, category):
+    core = HealthCore(clock=VirtualClock(T0))
+    (ro,) = core.screen_words("CM-1", said)
+    assert ro.template_id == "escalation.status"
+    (esc,) = core.store.escalations("CM-1")
+    assert esc.cause_key == category and esc.status == "raised"
+
+
+@pytest.mark.parametrize("said", ["No chest pain at all.", "I don't have chest pain", "I'm confused about the procedure", "I can't see the panel"])
+def test_negated_or_unrelated_words_do_not_escalate(said):
+    core = HealthCore(clock=VirtualClock(T0))
+    assert core.screen_words("CM-1", said) == []
+
+
+def test_red_flag_escalates_once_then_intake_does_not_duplicate():
+    core = HealthCore(clock=VirtualClock(T0))
+    core.screen_words("CM-1", "my chest hurts")
+    core.screen_words("CM-1", "chest pain again")
+    core.start_intake("CM-1")
+    core.answer_intake("CM-1", "chest pain")
+    assert len(core.store.escalations("CM-1")) == 1
+
+
+def test_bridge_screens_each_user_message_once():
+    _core, _rec, bridge = make_bridge()
+    msgs = [{"role": "user", "content": "I have some chest pain"}]
+    first = bridge.screen(msgs)
+    again = bridge.screen(msgs)  # same message (e.g. a speculative context frame first)
+    assert len(first) == 1 and again == []
+
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Chest pain is now logged in your symptom record.",
+        "The read-back is confirmed.",
+        "I've logged that for you.",
+        "Your symptom has been recorded.",
+        "I have escalated it to the medical officer.",
+        "The message was sent.",
+        "I logged it.",
+    ],
+)
+def test_guard_blocks_claims_of_record_actions(text):
+    assert status_claim(text) is not None
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["I'll log that for you.", "Would you like me to log it?", "Let's get that logged.", "What's the symptom?", "Is that right?"],
+)
+def test_guard_allows_intentions_and_questions(text):
+    assert status_claim(text) is None
+
+
+def test_session_end_cancels_open_intake():
+    core, _rec, bridge = make_bridge()
+    core.start_intake("CM-1")
+    bridge.close()
+    assert core.intake_status("CM-1")["active"] is False
+
+
+def test_category_named_in_the_request_is_taken_from_crew_words():
+    _core, rec, bridge = make_bridge()
+    say(bridge, "I have some chest pain, please log it.")
+    r = asyncio.run(bridge.call("start_symptom_intake", {}))
+    assert r["step"] == "onset"
+    assert rec.spoken[-1].startswith("When did it start")
+    say(bridge, "I have some chest pain, please log it.", "A few minutes ago.")
+    assert asyncio.run(bridge.call("answer_symptom_intake", {"answer": "just now"}))["step"] == "severity"
+
+
+@pytest.mark.parametrize(("said", "cat"), [("I've got a headache", "headache"), ("my back pain is back", "back_pain"), ("I feel off", None)])
+def test_category_in_words(said, cat):
+    assert HealthCore(clock=VirtualClock(T0)).category_in_words(said) == cat

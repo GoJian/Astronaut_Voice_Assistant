@@ -58,6 +58,26 @@ def health_value_claim(text: str) -> str | None:
     return m.group(0) if m else None
 
 
+# A claim that something has been done in the record (logged, confirmed, escalated, sent).
+# Only the core's readouts ("Logged: ...", "Escalation 2 ... Not yet acknowledged.") may say so:
+# the model once narrated a whole intake as "recorded" and "now logged" without calling a tool
+# (lab F25). Intentions ("I'll log that") are allowed; claims of a done state are not.
+_DONE = r"(?:logged|recorded|saved|stored|confirmed|escalated|sent|notified|filed|submitted|acknowledged)"
+_STATUS_CLAIM = re.compile(
+    rf"\b(?:is|was|are|were|has\s+been|have\s+been|been|got|now)\s+(?:now\s+|been\s+|already\s+)?{_DONE}\b"
+    rf"|\bI(?:'ve|\s+have)\s+(?:now\s+|already\s+)?{_DONE}\b"
+    rf"|\b(?:logged|recorded|saved|escalated)\s+(?:it|that|this|your|the)\b",
+    re.IGNORECASE,
+)
+STATUS_REPLACEMENT = "I can't confirm that myself. Only the mission core's readout confirms what is in the record."
+
+
+def status_claim(text: str) -> str | None:
+    """The part of `text` that claims a record action is done, or None."""
+    m = _STATUS_CLAIM.search(text)
+    return m.group(0) if m else None
+
+
 class FirstClauseAggregator(SimpleTextAggregator):
     """See the module docstring. With `guard`, each released piece of text is passed through
     it; the guard returns replacement text, or None to keep the piece."""

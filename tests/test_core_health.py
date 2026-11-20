@@ -207,7 +207,7 @@ def test_answer_is_validated_for_the_current_step_only(core):
     assert core.intake_status("CM-1")["step"] == "onset"
 
 
-@pytest.mark.parametrize("bad", ["11", "-1", "four", "4.5"])
+@pytest.mark.parametrize("bad", ["11", "-1", "4.5", "four or five", "bad"])
 def test_severity_out_of_scale_rejected(core, bad):
     run_intake(core, ["headache", "hours"])
     with pytest.raises(IntakeError):
@@ -398,3 +398,43 @@ def test_text_ui_runs_without_network_or_llm(monkeypatch):
     assert "Escalation 1" in text and "Not yet acknowledged" in text
     assert "refused: only the crew medical officer" in text
     assert "Acknowledged." in text and "Logged: headache" in text
+
+
+
+@pytest.mark.parametrize(
+    ("said", "key"),
+    [
+        ("a few minutes ago", "just_now"),
+        ("just now", "just_now"),
+        ("maybe an hour ago", "within_hour"),
+        ("about half an hour ago", "within_hour"),
+        ("three hours ago", "hours"),
+        ("since yesterday", "days"),
+        ("this morning", "hours"),
+    ],
+)
+def test_onset_from_everyday_words(core, said, key):
+    core.start_intake("CM-1")
+    core.answer_intake("CM-1", "headache")
+    core.answer_intake("CM-1", said)
+    assert core._intakes["CM-1"].answers["onset"] == key
+
+
+def test_unclear_onset_is_refused(core):
+    core.start_intake("CM-1")
+    core.answer_intake("CM-1", "headache")
+    with pytest.raises(IntakeError):
+        core.answer_intake("CM-1", "a while")
+
+
+
+@pytest.mark.parametrize(("said", "n"), [("4", 4), ("about a four", 4), ("maybe a 6", 6), ("ten", 10)])
+def test_severity_from_everyday_words(core, said, n):
+    run_intake(core, ["headache", "hours", said])
+    assert core._intakes["CM-1"].answers["severity"] == n
+
+
+@pytest.mark.parametrize(("said", "ok"), [("yes, that's right", True), ("yeah", True), ("no, that's wrong", False), ("not right", False)])
+def test_confirm_from_everyday_words(core, said, ok):
+    done = run_intake(core, ["headache", "hours", "3", "none", said])
+    assert (done.step == "logged") is ok

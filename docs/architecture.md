@@ -67,7 +67,9 @@ Following Sesame's "search while speaking", L1 acknowledges immediately ("checki
 *Built 2026-11-20* (`src/choana/voice/core_bridge.py`).
 - **Readouts:** the LLM calls the core's tools (`choana.core.tools`, the same surface as the MCP server). Each verified readout is sent to the client as `choana-readout` and spoken verbatim as a `TTSSpeakFrame`, after a two-tone earcon. The LLM gets back only provenance IDs, never the text with the numbers. A readout that answers the question ends the turn without running the LLM again.
 - **Output guard:** while the core is connected, every piece of model text passes a guard before TTS (`text_aggregation.py`). A sentence stating a health value is replaced; readouts never pass through the guard.
-- **Intake answers:** the bridge accepts one intake answer per user turn. A severity must appear in the crew member's own last words, and so must a yes/no to the read-back. This holds even if the model tries to fill the intake in by itself, which it did in the first test (lab notebook F19).
+- **Intake:** the core asks its own questions, spoken verbatim; the model only maps the crew member's reply to the current step. Accepted answers may not outnumber the crew member's turns since the intake began. A severity must appear in their own last words, and so must the yes/no to the read-back. These checks exist because the model filled an intake in by itself in the first test (F19), and lost track of the step when it wrote the questions (F26).
+- **Red flags from the crew member's own words:** every user message is screened by the core for red-flag phrases before the model sees it, and escalates at once (F24).
+- **Status-claim guard:** model text claiming something is logged, confirmed, escalated or sent is blocked. Only a readout says that (F25).
 - **Escalations:** open escalations are announced when a session starts and whenever a new one is raised.
 
 ## Safety properties carried over from the baseline

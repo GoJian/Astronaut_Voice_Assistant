@@ -295,8 +295,19 @@ async function connect() {
           system(`Session ${data.session_id} · model ${data.llm_model} · voice ${data.voice}`);
         } else if (data.type === "choana-voice") system(`Voice changed to ${data.voice}.`);
         else if (data.type === "choana-readout") showReadout(data as unknown as Readout);
+        else if (data.type === "choana-prompt") {
+          const li = addMessage("readout", String(data.text));
+          li.classList.add("core-question");
+          li.querySelector(".meta")!.innerHTML = '<span class="badge model" title="The mission core\'s own question, read verbatim">CORE QUESTION</span>';
+          currentBot = null;
+        }
         else if (data.type === "choana-guard") {
-          addMessage("guard", "Blocked: the model tried to state a health value itself. Only verified readouts give values.");
+          addMessage(
+            "guard",
+            data.kind === "status_claim"
+              ? "Blocked: the model claimed a record action was done. Only verified readouts confirm that."
+              : "Blocked: the model tried to state a health value itself. Only verified readouts give values.",
+          );
         }
       },
       onError: (m) => system(`Error: ${JSON.stringify(m.data ?? m)}`),

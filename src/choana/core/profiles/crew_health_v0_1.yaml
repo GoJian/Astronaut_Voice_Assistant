@@ -73,6 +73,8 @@ vitals:
 
 # Symptom categories the intake accepts. red_flag: true escalates as soon as the category is
 # given, before the rest of the intake. Fictional protocol, not clinical triage.
+# phrases: words that, in anything the crew member says, escalate at once, with or without an
+# intake (a deterministic check on their own words, like the STOP path).
 symptoms:
   stomach_upset: {label: stomach upset or nausea, red_flag: false}
   headache: {label: headache, red_flag: false}
@@ -84,12 +86,12 @@ symptoms:
   sleep_problem: {label: trouble sleeping, red_flag: false}
   eye_irritation: {label: eye irritation, red_flag: false}
   other: {label: another symptom, red_flag: false}
-  chest_pain: {label: chest pain, red_flag: true}
-  breathing_difficulty: {label: difficulty breathing, red_flag: true}
-  fainting: {label: fainting or near fainting, red_flag: true}
-  confusion: {label: confusion, red_flag: true}
-  severe_bleeding: {label: severe bleeding, red_flag: true}
-  vision_loss: {label: sudden vision loss, red_flag: true}
+  chest_pain: {label: chest pain, red_flag: true, phrases: ["chest pain", "pain in my chest", "chest hurts", "chest is tight", "chest tightness", "heart attack"]}
+  breathing_difficulty: {label: difficulty breathing, red_flag: true, phrases: ["can't breathe", "cannot breathe", "can not breathe", "hard to breathe", "short of breath", "trouble breathing", "difficulty breathing", "struggling to breathe"]}
+  fainting: {label: fainting or near fainting, red_flag: true, phrases: ["fainted", "passed out", "about to faint", "going to faint", "blacked out"]}
+  confusion: {label: confusion, red_flag: true, phrases: ["disoriented", "can't think straight"]}
+  severe_bleeding: {label: severe bleeding, red_flag: true, phrases: ["bleeding a lot", "heavy bleeding", "won't stop bleeding", "severe bleeding"]}
+  vision_loss: {label: sudden vision loss, red_flag: true, phrases: ["can't see anything", "lost my vision", "went blind"]}
 
 onset:
   just_now: in the last few minutes

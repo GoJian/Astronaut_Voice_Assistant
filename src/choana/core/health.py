@@ -220,11 +220,11 @@ class HealthCore:
 
         it.answers[step] = parsed
         if step == "category" and self.profile.symptoms[parsed].red_flag:
-            # Red flags escalate now, not at the end of the intake.
+            # Red flags escalate now, not at the end of the intake (once per open escalation).
             spec = self.profile.symptoms[parsed]
-            esc_id = self.store.add_escalation(now, it.owner, "symptom", parsed, f"{spec.label} reported")
-            self.store.audit(now, "core", "escalation_raised", escalation_id=esc_id, cause="symptom", category=parsed)
-            readouts.append(self._emit(R.escalation_raised(esc_id, f"{spec.label} reported", "raised"), "core"))
+            esc_id = self._raise_symptom(it.owner, parsed, f"{spec.label} reported", now)
+            if esc_id is not None:
+                readouts.append(self._emit(R.escalation_raised(esc_id, f"{spec.label} reported", "raised"), "core"))
 
         it.step = next_step(step)
         if it.step == "confirm":
@@ -241,6 +241,50 @@ class HealthCore:
             return Hint("confirm", "Ask the crew member to confirm: yes or no.", ["yes", "no"], readouts)
         hint = self._prompt(it.step)
         return Hint(hint.step, hint.prompt, hint.options, readouts)
+
+    def _raise_symptom(self, crew_id: str, category: str, reason: str, now: float) -> int | None:
+        if self.store.open_escalation(crew_id, "symptom", category):
+            return None
+        esc_id = self.store.add_escalation(now, crew_id, "symptom", category, reason)
+        self.store.audit(now, "core", "escalation_raised", escalation_id=esc_id, cause="symptom", category=category)
+        return esc_id
+
+    def category_in_words(self, text: str) -> str | None:
+        """A symptom category named in the crew member's words (its label or a red-flag phrase), or None."""
+        t = " " + " ".join(text.lower().replace("’", "'").split()) + " "
+        for cat, spec in self.profile.symptoms.items():
+            if cat == "other":
+                continue
+            names = [spec.label.split(" or ")[0], cat.replace("_", " "), *spec.phrases]
+            if any(f" {n} " in t or f" {n}," in t or f" {n}." in t for n in names):
+                return cat
+        return None
+
+    def screen_words(self, crew_id: str, text: str) -> list[VerifiedUtterance]:
+        """Deterministic red-flag check on what the crew member said (speech or typed).
+
+        A red-flag phrase escalates at once, whatever the conversation model does. A clear
+        negation just before it ("no chest pain", "don't have chest pain") skips it; anything
+        else, hypotheticals included, errs on the side of escalating.
+        """
+        self._check_crew(crew_id)
+        t = " " + " ".join(text.lower().replace("’", "'").split()) + " "
+        out = []
+        now = self.clock.now()
+        for cat, spec in self.profile.symptoms.items():
+            for phrase in spec.phrases:
+                i = t.find(phrase)
+                if i < 0:
+                    continue
+                before = t[max(0, i - 24) : i].split()[-3:]
+                if any(w in ("no", "not", "don't", "dont", "never", "without", "haven't", "isn't") for w in before):
+                    continue
+                reason = f'possible {spec.label}: the crew member said "{phrase}"'
+                esc_id = self._raise_symptom(crew_id, cat, reason, now)
+                if esc_id is not None:
+                    out.append(self._emit(R.escalation_raised(esc_id, reason, "raised"), "core"))
+                break
+        return out
 
     def cancel_intake(self, operator: str) -> Hint:
         it = self._intakes.get(operator)

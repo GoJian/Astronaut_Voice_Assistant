@@ -47,12 +47,12 @@ from pipecat.workers.runner import WorkerRunner
 
 from choana.config import VOICES, Config
 from choana.core.runtime import HealthRuntime
-from choana.voice.core_bridge import CoreBridge
+from choana.voice.core_bridge import CoreBridge, make_user_words_tap
 from choana.voice.latency import TurnLatencyObserver
 from choana.voice.magpie_tts import MagpieTTSService
 from choana.voice.nemotron_stt import NemotronSTTService
 from choana.voice.prompts import CONVERSATION_SYSTEM_PROMPT, GREETING_INSTRUCTION, HEALTH_SYSTEM_PROMPT
-from choana.voice.text_aggregation import GUARD_REPLACEMENT, health_value_claim
+from choana.voice.text_aggregation import GUARD_REPLACEMENT, STATUS_REPLACEMENT, health_value_claim, status_claim
 
 transport_params = {
     "webrtc": lambda: TransportParams(audio_in_enabled=True, audio_out_enabled=True),
@@ -141,19 +141,27 @@ async def run_pipeline(
             # verbatim, never seen by the output guard (TTSSpeakFrame skips the text aggregator).
             await worker.queue_frames([TTSSpeakFrame(text=text, append_to_context=False, text_type="verified")])
 
-        bridge = CoreBridge(health.tools(), speak_verified, send_to_client, session_id)
+        async def speak_core_question(text: str) -> None:
+            await worker.queue_frames([TTSSpeakFrame(text=text, append_to_context=True, text_type="core")])
+
+        bridge = CoreBridge(health.tools(), speak_verified, send_to_client, session_id, speak_plain=speak_core_question)
         bridge.register(llm)
 
         if isinstance(tts, MagpieTTSService):
             def guard(text: str) -> str | None:
-                claim = health_value_claim(text)
-                if claim is None:
+                if (claim := health_value_claim(text)) is not None:
+                    kind, replacement = "health_value", GUARD_REPLACEMENT
+                elif (claim := status_claim(text)) is not None:
+                    kind, replacement = "status_claim", STATUS_REPLACEMENT
+                else:
                     return None
-                logger.warning(f"[{session_id}] output guard blocked model text {text!r} (matched {claim!r})")
+                logger.warning(f"[{session_id}] output guard ({kind}) blocked model text {text!r} (matched {claim!r})")
                 asyncio.get_running_loop().create_task(
-                    send_to_client({"type": "choana-guard", "blocked": text, "matched": claim, "replacement": GUARD_REPLACEMENT})
+                    send_to_client(
+                        {"type": "choana-guard", "kind": kind, "blocked": text, "matched": claim, "replacement": replacement}
+                    )
                 )
-                return GUARD_REPLACEMENT
+                return replacement
 
             tts.set_output_guard(guard)
 
@@ -176,9 +184,11 @@ async def run_pipeline(
             ),
         ),
     )
-    pipeline = Pipeline(
-        [transport.input(), stt, user_aggregator, llm, tts, transport.output(), assistant_aggregator]
-    )
+    processors = [transport.input(), stt, user_aggregator, llm, tts, transport.output(), assistant_aggregator]
+    if bridge:
+        mark = tts.mark_verified if isinstance(tts, MagpieTTSService) else None
+        processors.insert(3, make_user_words_tap(bridge, mark))  # between user aggregator and LLM
+    pipeline = Pipeline(processors)
 
 
     async def on_turn(row: dict) -> None:
@@ -239,6 +249,8 @@ async def run_pipeline(
     finally:
         if watcher:
             watcher.cancel()
+        if bridge:
+            bridge.close()
 
 
 # --- Pipecat dev runner entry point (used by the eval harness) ----------------------

@@ -214,3 +214,4 @@ button.ptt-held { background: var(--accent); color: var(--accent-ink); }
 .sim-control summary { cursor: pointer; color: var(--muted); }
 .sim-control label { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 8px 0; color: var(--muted); }
 .sim-control select { min-width: 0; max-width: 60%; padding: 4px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel-2); color: var(--text); }
+.msg.readout.core-question { border-color: var(--line); border-left-color: var(--accent); }
