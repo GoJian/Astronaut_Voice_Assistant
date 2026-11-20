@@ -17,8 +17,10 @@ Pipecat publishes RTVI client SDKs for the web (`@pipecat-ai/client-js` with `@p
 | `PATCH` | `/api/offer` | Trickle ICE: `{pc_id, candidates: [{candidate, sdp_mid, sdp_mline_index}]}` |
 | `GET` | `/api/status` | `{services: {llm, asr, tts: {ok, ms, url}}, sessions: {active, max}, llm_model}` |
 | `GET` | `/api/config` | `{voices, voice_info, default_voice, llm_model, tts_engine}`. `voice_info[name]` is `{pitch: "higher"\|"lower", f0_hz}`, measured from the voice; don't infer anything from the names. |
-| `GET` | `/api/health` | Crew-health snapshot for a crew display: `{crew, profile, vitals: [{kind, label, unit, value, age_s, max_age_s, normal, status}], escalations, symptoms, intake, scenario, scenarios}`. `status` is `normal`, `high`, `low`, `stale`, `missing` or `fault`. Values are the core's own, formatted at the profile's precision. Simulated data. |
-| `POST` | `/api/health/scenario` | `{scenario, elapsed_min}`: switch the simulated scenario (0–120 min in). Simulation control only; it cannot edit, delete or acknowledge anything. |
+| `GET` | `/api/health` | Crew-health snapshot for a crew display: `{crew, profile, now, vitals: [{kind, label, unit, value, age_s, max_age_s, normal, status, device, acquisition}], devices: {id: {label, acquisition, duration_s, pending_s}}, escalations, symptoms, intake, scenario, scenarios}`. `acquisition` is `continuous` (streamed) or `on_demand` (measured when asked). `status` is `normal`, `high`, `low`, `stale`, `missing` or `fault`. Values are the core's own, formatted at the profile's precision. Simulated data. |
+| `POST` | `/api/health/scenario` | `{scenario, stage}` (`beginning`, `developing` or `full`), or `{scenario, elapsed_min}`: switch the simulated scenario. Simulation control only; it cannot edit, delete or acknowledge anything. |
+| `GET` | `/api/health/history?kind=heart_rate&minutes=60` | Readings of one vital, oldest first: `{readings: [{ts, value, quality, source}], normal, critical, unit, acquisition, now}`. A sensor fault has `value: null`. |
+| `POST` | `/api/health/measure` | `{kind}`: ask the vital's on-demand device (the blood-pressure cuff) for a measurement. Returns the verified readout; the result arrives after the device's duration and is read out in open voice sessions. |
 | `GET` | `/` | the web UI (static files from `web/dist`) |
 
 `POST /api/offer` returns **429** when `CHOANA_MAX_SESSIONS` sessions (default 2) are already active. The speech servers handle one utterance at a time, so more concurrent sessions would queue each other.

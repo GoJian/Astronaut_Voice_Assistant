@@ -44,7 +44,7 @@ def assert_grounded(ro: VerifiedUtterance) -> None:
 
 def test_profile_loads_and_is_versioned():
     p = load_profile()
-    assert p.ref == "crew-health@0.1"
+    assert p.ref == "crew-health@0.2"
     assert {"heart_rate", "spo2", "temp_c"} <= set(p.vitals)
     assert any(s.red_flag for s in p.symptoms.values())
 
@@ -269,7 +269,7 @@ def test_every_readout_is_grounded_and_stored(core):
     for ro in out:
         assert_grounded(ro)
         stored = core.store.readout(ro.provenance_id)
-        assert stored and stored["text"] == ro.text and stored["profile_ref"] == "crew-health@0.1"
+        assert stored and stored["text"] == ro.text and stored["profile_ref"] == "crew-health@0.2"
     logged = {e["detail"].get("provenance_id") for e in core.store.audit_log(10_000) if e["action"] == "readout"}
     assert {ro.provenance_id for ro in out} <= logged
 
@@ -448,8 +448,28 @@ def test_overview_all_normal(core):
     for kind, v in [("heart_rate", 70), ("spo2", 98), ("resp_rate", 14), ("temp_c", 36.8), ("bp_sys", 118), ("bp_dia", 76)]:
         core.ingest(kind, v)
     ro = core.vitals_overview()
-    assert ro.text == "All vitals are current and within their reference ranges."
+    assert ro.text == (
+        "All vitals are current and within their reference ranges. Heart rate, blood oxygen saturation, "
+        "respiratory rate, body temperature and blood pressure measured in the last minute."
+    )
     assert_grounded(ro)
+
+
+def test_overview_says_when_each_in_range_vital_was_measured(core):
+    core.ingest("bp_sys", 118)
+    core.ingest("bp_dia", 76)
+    core.clock.advance(20 * 60)
+    for kind, v in [("heart_rate", 70), ("spo2", 98), ("resp_rate", 14), ("temp_c", 39.0)]:
+        core.ingest(kind, v)
+    t = core.vitals_overview().text
+    assert t.startswith("Body temperature is above range at 39.0 degrees Celsius, measured in the last minute;")
+    # Every in-range vital is named, grouped by when it was measured; systolic and diastolic
+    # pressure, from one cuff measurement, are named once.
+    assert t.endswith(
+        "Within range: heart rate, blood oxygen saturation and respiratory rate measured in the last minute; "
+        "blood pressure measured 20 minutes ago."
+    )
+    assert "118" not in t and "70" not in t
 
 
 def test_overview_names_only_what_needs_attention(core):
@@ -460,12 +480,12 @@ def test_overview_names_only_what_needs_attention(core):
     core.ingest("heart_rate", 0)  # fault
     ro = core.vitals_overview()
     t = ro.text
-    assert "Blood oxygen saturation is below range at 91 percent, reference 94 to 100." in t
+    assert "Blood oxygen saturation is below range at 91 percent, measured in the last minute; reference 94 to 100." in t
     assert "heart rate sensor reported a fault" in t
     assert "No current respiratory rate reading" in t
-    assert "No diastolic blood pressure reading on record." in t
+    assert "No diastolic blood pressure reading on record. It can be measured on request." in t
     assert "118" not in t and "36.8" not in t  # normal values are not read out
-    assert t.endswith("All other vitals are current and within range.")
+    assert t.endswith("Within range: body temperature and systolic blood pressure measured 2 minutes ago.")
     assert_grounded(ro)
 
 
@@ -500,3 +520,85 @@ def test_hypoxia_fully_developed_escalates():
     rt = HealthRuntime("nominal", elapsed_min=10)
     rt.set_scenario("hypoxia", stage="full")
     assert [e.cause_key for e in rt.core.store.escalations("CM-1")] == ["spo2"]
+
+
+# ---- on-demand measurements and history -------------------------------------------------------
+
+
+def test_profile_devices():
+    p = load_profile()
+    assert p.devices["bp_cuff"].on_demand and p.devices["bp_cuff"].vitals == ("bp_sys", "bp_dia")
+    assert not p.devices["wearable"].on_demand
+    assert p.vitals["heart_rate"].device == "wearable"
+
+
+def test_blood_pressure_is_measured_only_on_request(core):
+    sim = Simulator(core, "nominal", start=T0, baseline=True)
+    core.clock.advance(3600)
+    sim.run_until(T0 + 3600)
+    bp = [r for r in core.store.history("CM-1", "bp_sys", 0)]
+    assert len(bp) == 1 and bp[0].ts == T0  # the baseline only; continuous vitals streamed all hour
+    assert len(core.store.history("CM-1", "heart_rate", 0)) > 300
+
+
+def test_measurement_request_completes_and_reads_out(core):
+    sim = Simulator(core, "nominal", start=T0)
+    ro, mid = core.request_measurement("bp_sys", "CM-1")
+    assert ro.template_id == "measurement.started"
+    assert ro.text == "Blood pressure measurement started. It takes about 30 seconds; the result will be read out."
+    again, same = core.request_measurement("bp_dia", "CM-1")  # same cuff: no second request
+    assert again.template_id == "measurement.pending" and same == mid
+    core.clock.advance(20)
+    sim.run_until(core.clock.now())
+    assert core.store.measurements("CM-1", "pending")  # not yet
+    core.clock.advance(15)
+    sim.run_until(core.clock.now())
+    [m] = core.store.measurements("CM-1", "complete")
+    assert m.id == mid and m.done_ts == T0 + 30
+    out = core.measurement_readout(mid)
+    assert re.fullmatch(
+        r"Blood pressure measurement complete, 5 seconds ago: systolic blood pressure \d+, diastolic blood "
+        r"pressure \d+ millimeters of mercury\. Both within the reference range\.",
+        out.text,
+    ), out.text
+    assert_grounded(out)
+    assert core.status("bp_sys") == "normal" and core.status("bp_dia") == "normal"
+
+
+def test_continuous_vitals_need_no_measurement(core):
+    ro, mid = core.request_measurement("heart_rate", "CM-1")
+    assert mid is None and ro.template_id == "measurement.continuous"
+    assert not core.store.measurements("CM-1")
+
+
+def test_stale_on_demand_vital_says_it_can_be_measured(core):
+    core.ingest("bp_sys", 118)
+    core.clock.advance(2 * 3600)
+    assert core.vital("bp_sys").text.endswith("It can be measured on request.")
+    core.ingest("heart_rate", 70)
+    core.clock.advance(600)
+    assert "on request" not in core.vital("heart_rate").text
+
+
+def test_history_lists_faults_without_values(core):
+    core.ingest("heart_rate", 70)
+    core.clock.advance(10)
+    core.ingest("heart_rate", 0)  # implausible
+    core.clock.advance(10)
+    core.ingest("heart_rate", 72)
+    h = core.history("heart_rate", 5)
+    assert [(r["value"], r["quality"]) for r in h["readings"]] == [("70", "valid"), (None, "implausible"), ("72", "valid")]
+    assert h["acquisition"] == "continuous" and h["normal"] == ["50", "100"]
+
+
+def test_measure_tool():
+    from choana.core.tools import HealthTools
+
+    c = HealthCore(clock=VirtualClock(T0))
+    t = HealthTools(c, "CM-1", Simulator(c, "nominal", start=T0))
+    assert "blood pressure" in t.specs["measure_vital"].description
+    r = t.call("measure_vital", {"kind": "bp_sys"})
+    assert r["kind"] == "verified_utterance" and r["measurement_id"] == 1
+    c.clock.advance(31)
+    t.call("get_vital", {"kind": "bp_sys"})  # any call syncs the simulator, which completes it
+    assert c.store.measurements("CM-1", "complete")

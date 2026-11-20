@@ -264,6 +264,27 @@ def test_open_escalations_are_announced_at_session_start():
     assert [t.split(" to ")[0] for t in rec.spoken] == ["Escalation 1"]
 
 
+def test_completed_measurements_are_read_out_once_and_old_ones_not():
+    core = HealthCore(clock=VirtualClock(T0))
+    _, old = core.request_measurement("bp_sys", "CM-1")
+    core.clock.advance(30)
+    core.complete_measurement(old, {"bp_sys": 118, "bp_dia": 76}, T0 + 30, "sim")  # before the session
+    rec = Recorder()
+    bridge = CoreBridge(HealthTools(core, "CM-1"), rec.speak, rec.send)
+    _, mid = core.request_measurement("bp_sys", "CM-1")
+    core.complete_measurement(mid, {"bp_sys": 150, "bp_dia": 80}, T0 + 30, "sim")
+
+    async def run():
+        task = asyncio.create_task(bridge.watch_escalations(interval=0.01))
+        await asyncio.sleep(3.1)
+        task.cancel()
+
+    asyncio.run(run())
+    said = [t for t in rec.spoken if t.startswith("Blood pressure measurement complete")]
+    assert len(said) == 1 and "systolic blood pressure 150" in said[0]
+    assert "Systolic blood pressure: above the reference range of 90 to 140." in said[0]
+
+
 def test_get_vitals_leads_with_open_escalations_then_one_overview():
     core = HealthCore(clock=VirtualClock(T0))
     core.ingest("spo2", 85)

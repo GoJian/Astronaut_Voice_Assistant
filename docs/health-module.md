@@ -24,8 +24,8 @@ Health monitoring exercises every mechanism the mission core exists for: values 
 
 | File | What it does |
 |---|---|
-| `src/choana/core/profiles/crew_health_v0_1.yaml` | The versioned profile. For each vital it gives the unit and four limits. A value outside the **plausible** range is a sensor fault. Outside the **normal** range it is reported as above or below. Outside the **critical** limits it is escalated. Older than **max age** it is stale. The profile also lists the symptom categories (with red flags), the onset options and the severity scale. The loader rejects ranges that don't nest. |
-| `profile.py` | Loads and validates the profile. Every readout records `profile_ref` (`crew-health@0.1`). |
+| `src/choana/core/profiles/crew_health_v0_2.yaml` | The versioned profile. For each vital it gives the unit and four limits. A value outside the **plausible** range is a sensor fault. Outside the **normal** range it is reported as above or below. Outside the **critical** limits it is escalated. Older than **max age** it is stale. The profile also lists the symptom categories (with red flags), the onset options and the severity scale. The loader rejects ranges that don't nest. Since 0.2 each vital names its **device**: the wearable streams continuously; the blood-pressure cuff measures on demand (30 s). |
+| `profile.py` | Loads and validates the profile. Every readout records `profile_ref` (`crew-health@0.2`). |
 | `store.py` | SQLite: readings, symptoms, escalations, readouts, audit. Append-only, except for acknowledging an escalation. |
 | `readouts.py` | Pure renderers from typed data to `(template_id, text, values)`. `VerifiedUtterance` (spoken verbatim) and `Hint` (may be paraphrased). |
 | `intake.py` | The symptom-intake steps and per-step validation. |
@@ -50,7 +50,7 @@ Health monitoring exercises every mechanism the mission core exists for: values 
 
 ## The MCP tools
 
-`get_vitals`, `get_vital(kind)`, `get_trend(kind, minutes)`, `start_symptom_intake`, `answer_symptom_intake(answer)`, `cancel_symptom_intake`, `list_symptoms`, `list_escalations`, `draft_health_summary`.
+`get_vitals`, `get_vital(kind)`, `measure_vital(kind)`, `get_trend(kind, minutes)`, `start_symptom_intake`, `answer_symptom_intake(answer)`, `cancel_symptom_intake`, `list_symptoms`, `list_escalations`, `draft_health_summary`.
 
 Results are JSON, in one of three kinds:
 - `{"kind": "verified_utterance", provenance_id, template_id, text, values, profile_ref, ts}`: speak or show it verbatim.
@@ -84,4 +84,7 @@ cmo> audit
 - **Voice:** the conversation LLM calls the tools above through `choana.voice.core_bridge`. Readouts are spoken verbatim, after an earcon, and shown as VERIFIED in the transcript. The core asks the intake questions itself, and every user message is screened for red-flag phrases before the model sees it. The model's own text passes two guards: no health values, and no claims that something was logged or sent. Intake answers must come from the crew member's own words (lab notebook F19, F24–F27).
 - **Panel:** the web UI's crew-health column polls `GET /api/health`. It shows each vital with its status chip (normal, high, low, stale, no data, sensor fault), its age and its reference range, plus escalations (raised or acknowledged), logged symptoms, and any intake in progress. A simulation control switches scenarios (`POST /api/health/scenario`).
 - **Shared state:** the gateway holds one `HealthRuntime`, so every voice session and the panel see the same data. It is in memory by default (`CHOANA_HEALTH_DB` for a file); `CHOANA_HEALTH=0` restores the Milestone 0 behaviour.
+- **Two ways to read a sensor (profile 0.2):** continuous vitals (heart rate, oxygen, breathing rate, temperature) stream from the wearable, so the latest reading is always there to read. Blood pressure is measured on request: `measure_vital` or the panel's Measure button records a request in the core. The device (simulated) returns the result 30 s later, and the voice session reads it out (`measurement.result`).
+- **The overview names every vital:** what needs attention with its value, then the in-range vitals by name, grouped by when they were measured (lab F31).
+- **History:** clicking a vital in the panel shows its readings over 30 minutes, 2 hours or 12 hours, with the reference band and faults marked (`GET /api/health/history`). Logged symptoms and escalations show their clock times. On jspark1 the record is a file (`CHOANA_HEALTH_DB`), so it survives restarts.
 - **Scripted checks:** `scripts/health_dialog.py` runs a typed conversation against the live gateway and prints MODEL, VERIFIED and GUARD lines, then the core's record. `scripts/webrtc_smoke.py` checks that a readout is spoken verbatim and that the model added no values (14 checks).

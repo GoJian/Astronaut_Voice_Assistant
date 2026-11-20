@@ -31,6 +31,7 @@ class ToolSpec:
 
 def tool_specs(core: HealthCore) -> list[ToolSpec]:
     kinds = list(core.profile.vitals)
+    on_demand = [k for k, v in core.profile.vitals.items() if core.profile.devices[v.device].on_demand]
     return [
         ToolSpec(
             "get_vitals",
@@ -41,6 +42,15 @@ def tool_specs(core: HealthCore) -> list[ToolSpec]:
         ToolSpec(
             "get_vital",
             "One vital of the crew member, with freshness and range status.",
+            {"kind": {"type": "string", "enum": kinds, "description": "which vital"}},
+            ("kind",),
+        ),
+        ToolSpec(
+            "measure_vital",
+            "Take a new measurement of a vital that is measured on request ("
+            + ", ".join(sorted({core.profile.devices[core.profile.vitals[k].device].label for k in on_demand}))
+            + "). The result takes a while and is read out when it is ready. Vitals from the "
+            "wearable monitor stream continuously and need no measurement.",
             {"kind": {"type": "string", "enum": kinds, "description": "which vital"}},
             ("kind",),
         ),
@@ -113,6 +123,9 @@ class HealthTools:
             return {"kind": "readouts", "readouts": [r.to_dict() for r in rows]}
         if name == "get_vital":
             return c.vital(a["kind"], op, op).to_dict()
+        if name == "measure_vital":
+            ro, mid = c.request_measurement(a["kind"], op)
+            return {**ro.to_dict(), "measurement_id": mid}
         if name == "get_trend":
             return c.trend(a["kind"], float(a.get("minutes") or 30), op, op).to_dict()
         if name == "start_symptom_intake":

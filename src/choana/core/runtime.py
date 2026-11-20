@@ -2,7 +2,8 @@
 
 The gateway holds one HealthRuntime, so every voice session and the web panel see the same
 crew-health data. The simulator runs in real time; switching scenario can start it part way
-through (`elapsed_min`), which back-fills that much history so trends have data.
+through (`stage` or `elapsed_min`). On an empty record that much history is back-filled, so
+trends have data; on an existing record the scenario jumps ahead without writing history.
 """
 
 from __future__ import annotations
@@ -38,7 +39,9 @@ class HealthRuntime:
             now = self.core.clock.now()
             if self.core.store.latest(self.operator, "heart_rate") is None:
                 # Empty record (startup): back-fill the elapsed minutes so trends have history.
-                self.sim = Simulator(self.core, scenario, start=now - float(elapsed_min) * 60, crew_id=self.operator)
+                self.sim = Simulator(
+                    self.core, scenario, start=now - float(elapsed_min) * 60, crew_id=self.operator, baseline=True
+                )
             else:
                 # Existing data: jump to that point of the scenario now. Back-filling would write a
                 # second history over minutes that already have readings (lab F28).
@@ -48,6 +51,18 @@ class HealthRuntime:
             self.stage = stage or f"{elapsed_min:g} min in"
             self.core.store.audit(now, "operator-ui", "scenario_set", scenario=scenario, elapsed_min=elapsed_min, stage=stage)
         return {"scenario": scenario, "stage": self.stage, "description": SCENARIOS[scenario].description}
+
+    def request_measurement(self, kind: str, actor: str = "operator-ui") -> dict:
+        """A measurement asked for from the panel. The result arrives like any other."""
+        with self.lock:
+            self.sim.run_until(self.core.clock.now())
+            ro, mid = self.core.request_measurement(kind, actor, crew_id=self.operator)
+        return {"measurement_id": mid, "readout": ro.to_dict()}
+
+    def history(self, kind: str, minutes: float = 60) -> dict:
+        with self.lock:
+            self.sim.run_until(self.core.clock.now())
+            return self.core.history(kind, minutes, self.operator)
 
     def tools(self) -> HealthTools:
         """Tools bound to the crew member, sharing this runtime's lock and simulator."""

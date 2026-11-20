@@ -188,6 +188,10 @@ class CoreBridge:
         self._seen_escalations: set[int] = {
             e.id for e in tools.core.store.escalations(tools.operator) if e.status != "raised"
         }
+        # Measurements finished before the session are history; later ones are read out.
+        self._seen_measurements: set[int] = {
+            m.id for m in tools.core.store.measurements(tools.operator, "complete", limit=100000)
+        }
 
     def close(self) -> None:
         """End of session: an intake left open is cancelled, so the next session starts clean."""
@@ -298,7 +302,8 @@ class CoreBridge:
 
     async def watch_escalations(self, interval: float = 2.0) -> None:
         """Announce open escalations: those already raised when the session starts, then any
-        raised while it is open (e.g. a critical vital)."""
+        raised while it is open (e.g. a critical vital). Also read out on-demand measurements
+        (blood pressure) as they complete."""
         try:
             await self._watch(interval)
         except asyncio.CancelledError:
@@ -316,11 +321,17 @@ class CoreBridge:
             with self.tools.lock:
                 new = [e for e in core.store.escalations(op, "raised") if e.id not in self._seen_escalations]
                 readouts = [core.escalation_readout(e.id, "core").to_dict() for e in new]
+                done = [m for m in core.store.measurements(op, "complete") if m.id not in self._seen_measurements]
+                results = [core.measurement_readout(m.id, "core").to_dict() for m in done]
             for e in new:
                 self._seen_escalations.add(e.id)
             if readouts:
                 logger.info(f"[{self.session_id}] announcing {len(readouts)} new escalation(s)")
                 await self.deliver(readouts)
+            self._seen_measurements |= {m.id for m in done}
+            if results:
+                logger.info(f"[{self.session_id}] reading out {len(results)} completed measurement(s)")
+                await self.deliver(results)
 
 
 def make_user_words_tap(bridge: CoreBridge, mark_verified: Callable[[str], None] | None = None):

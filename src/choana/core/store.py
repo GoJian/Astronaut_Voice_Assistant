@@ -30,6 +30,11 @@ CREATE TABLE IF NOT EXISTS escalations (
     status TEXT NOT NULL CHECK (status IN ('raised', 'acknowledged')),
     ack_by TEXT, ack_ts REAL
 );
+CREATE TABLE IF NOT EXISTS measurements (
+    id INTEGER PRIMARY KEY, ts REAL NOT NULL, crew_id TEXT NOT NULL, device TEXT NOT NULL,
+    requested_by TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('pending', 'complete')),
+    done_ts REAL
+);
 CREATE TABLE IF NOT EXISTS readouts (
     provenance_id TEXT PRIMARY KEY, ts REAL NOT NULL, template_id TEXT NOT NULL,
     profile_ref TEXT NOT NULL, text TEXT NOT NULL, data TEXT NOT NULL
@@ -77,6 +82,19 @@ class Escalation:
     ack_ts: float | None
 
 
+@dataclass(frozen=True)
+class Measurement:
+    """A request to an on-demand device, and whether its result has arrived."""
+
+    id: int
+    ts: float
+    crew_id: str
+    device: str
+    requested_by: str
+    status: str  # pending | complete
+    done_ts: float | None
+
+
 class Store:
     def __init__(self, path: str | Path = ":memory:"):
         self.db = sqlite3.connect(str(path), check_same_thread=False)
@@ -115,6 +133,18 @@ class Store:
         )
         self.db.commit()
 
+    def add_measurement(self, ts, crew_id, device, requested_by) -> int:
+        cur = self.db.execute(
+            "INSERT INTO measurements (ts, crew_id, device, requested_by, status) VALUES (?, ?, ?, ?, 'pending')",
+            (ts, crew_id, device, requested_by),
+        )
+        self.db.commit()
+        return cur.lastrowid
+
+    def complete_measurement(self, mid: int, ts: float) -> None:
+        self.db.execute("UPDATE measurements SET status = 'complete', done_ts = ? WHERE id = ? AND status = 'pending'", (ts, mid))
+        self.db.commit()
+
     def add_readout(self, provenance_id, ts, template_id, profile_ref, text, data: dict) -> None:
         self.db.execute(
             "INSERT INTO readouts (provenance_id, ts, template_id, profile_ref, text, data) VALUES (?, ?, ?, ?, ?, ?)",
@@ -145,6 +175,26 @@ class Store:
             (crew_id, kind, since, quality),
         ).fetchall()
         return [Reading(*r) for r in rows]
+
+    def history(self, crew_id: str, kind: str, since: float, limit: int = 2000) -> list[Reading]:
+        """Every reading of one vital since a time, valid and implausible, oldest first."""
+        rows = self.db.execute(
+            "SELECT * FROM (SELECT * FROM readings WHERE crew_id = ? AND kind = ? AND ts >= ?"
+            " ORDER BY ts DESC, id DESC LIMIT ?) ORDER BY ts, id",
+            (crew_id, kind, since, limit),
+        ).fetchall()
+        return [Reading(*r) for r in rows]
+
+    def measurements(self, crew_id: str | None = None, status: str | None = None, limit: int = 50) -> list[Measurement]:
+        q, args = "SELECT * FROM measurements WHERE 1=1", []
+        if crew_id:
+            q += " AND crew_id = ?"
+            args.append(crew_id)
+        if status:
+            q += " AND status = ?"
+            args.append(status)
+        rows = self.db.execute(q + " ORDER BY id DESC LIMIT ?", [*args, limit]).fetchall()
+        return [Measurement(*r) for r in reversed(rows)]
 
     def symptoms(self, crew_id: str) -> list[Symptom]:
         rows = self.db.execute("SELECT * FROM symptoms WHERE crew_id = ? ORDER BY ts, id", (crew_id,)).fetchall()

@@ -169,39 +169,125 @@ def symptom_confirm(label: str, onset_phrase: str, severity: int, sev_max: int, 
     )
 
 
-def vitals_overview(rows: list[tuple[VitalSpec, str, float | None, float | None]]) -> Rendered:
-    """One sentence-set for all vitals: what needs attention, then a verdict for the rest.
+def measured_when(age_s: float) -> str:
+    """When a reading was taken, coarse enough to group continuous sensors: they report every
+    10 to 60 seconds, so "in the last minute" is true of all of them and reads as one phrase."""
+    return "in the last minute" if age_s < 60 else spoken_age(age_s)
+
+
+def _join(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+Row = tuple[VitalSpec, str, "float | None", "float | None"]
+
+
+def _items(rows: list[Row], devices: dict | None) -> list[tuple[str, list[str], str, list[Row]]]:
+    """(label, kinds, status, rows): vitals from one on-demand measurement (systolic and
+    diastolic pressure) are spoken as one item, by the device's label, when they share a
+    status and a time."""
+    out, done = [], set()
+    by_kind = {spec.kind: (spec, st, val, age) for spec, st, val, age in rows}
+    for spec, status, _value, age in rows:
+        if spec.kind in done:
+            continue
+        dev = (devices or {}).get(spec.device)
+        # Only one on-demand measurement yields its vitals together (systolic and diastolic).
+        group = [by_kind[k] for k in (dev.vitals if dev and dev.on_demand else ()) if k in by_kind]
+        same = len(group) > 1 and all(
+            g[1] == status and (g[3] is None) == (age is None) and (age is None or measured_when(g[3]) == measured_when(age))
+            for g in group
+        )
+        if same and status in ("normal", "stale", "missing"):
+            out.append((dev.label, [g[0].kind for g in group], status, group))
+            done |= {g[0].kind for g in group}
+        else:
+            out.append((spec.label, [spec.kind], status, [by_kind[spec.kind]]))
+            done.add(spec.kind)
+    return out
+
+
+def vitals_overview(rows: list[Row], devices: dict | None = None) -> Rendered:
+    """One readout for all vitals: what needs attention, then which vitals are in range and
+    when each was measured.
 
     rows: (spec, status, last valid value or None, its age in seconds or None), where status is
     normal | high | low | stale | missing | fault (HealthCore.status). The judgement is the
-    profile's, made by the core; values are stated only for vitals outside the normal state.
+    profile's, made by the core. Values are stated only for vitals outside the normal state;
+    every vital is named, with the time of its reading.
     """
     v: dict[str, str] = {}
-    notes = []
-    for spec, status, value, age in rows:
+    notes, ok = [], []
+    for label, kinds, status, group in _items(rows, devices):
+        spec, _, value, age = group[0]
         k = spec.kind
+        if age is not None:
+            for g in group:
+                v[f"{g[0].kind}.age"] = measured_when(g[3])
+        on_demand = bool(devices and spec.device in devices and devices[spec.device].on_demand)
         if status in ("high", "low"):
             lo, hi = spec.normal
             v |= {f"{k}.value": spec.fmt(value), f"{k}.low": spec.fmt(lo), f"{k}.high": spec.fmt(hi)}
             word = "above" if status == "high" else "below"
             notes.append(
-                f"{spec.label.capitalize()} is {word} range at {v[f'{k}.value']} {spec.spoken_unit}, "
-                f"reference {v[f'{k}.low']} to {v[f'{k}.high']}."
+                f"{label.capitalize()} is {word} range at {v[f'{k}.value']} {spec.spoken_unit}, measured "
+                f"{v[f'{k}.age']}; reference {v[f'{k}.low']} to {v[f'{k}.high']}."
             )
         elif status == "stale":
-            v[f"{k}.age"] = spoken_age(age or 0)
-            notes.append(f"No current {spec.label} reading; the last one was {v[f'{k}.age']}.")
+            extra = " It can be measured on request." if on_demand else ""
+            notes.append(f"No current {label} reading; the last one was {spoken_age(age or 0)}.{extra}")
         elif status == "missing":
-            notes.append(f"No {spec.label} reading on record.")
+            extra = " It can be measured on request." if on_demand else ""
+            notes.append(f"No {label} reading on record.{extra}")
         elif status == "fault":
-            notes.append(f"The {spec.label} sensor reported a fault.")
-    ok = sum(1 for _, status, _, _ in rows if status == "normal")
+            notes.append(f"The {label} sensor reported a fault.")
+        else:
+            ok.append((label, v[f"{k}.age"]))
+    # The in-range vitals, grouped by when they were measured, in profile order.
+    whens: dict[str, list[str]] = {}
+    for label, when in ok:
+        whens.setdefault(when, []).append(label)
+    measured = "; ".join(f"{_join(names)} measured {when}" for when, names in whens.items())
     if not notes:
-        text = "All vitals are current and within their reference ranges."
+        text = f"All vitals are current and within their reference ranges. {measured[0].upper()}{measured[1:]}."
     elif ok:
-        rest = "The other vital is" if ok == 1 else "All other vitals are"
-        text = " ".join(notes) + f" {rest} current and within range."
+        text = " ".join(notes) + f" Within range: {measured}."
     else:
         text = " ".join(notes)
     v["attention_count"] = str(len(notes))
     return "vitals.overview", text, v
+
+
+def measurement_started(device_label: str, duration_s: float) -> Rendered:
+    d = spoken_duration(duration_s)
+    v = {"device": device_label, "duration": d}
+    return "measurement.started", f"{device_label.capitalize()} measurement started. It takes about {d}; the result will be read out.", v
+
+
+def measurement_pending(device_label: str, age_s: float) -> Rendered:
+    v = {"device": device_label, "started": spoken_age(age_s)}
+    return "measurement.pending", f"A {device_label} measurement is already under way, started {v['started']}.", v
+
+
+def measurement_continuous(device_label: str) -> Rendered:
+    v = {"device": device_label}
+    return "measurement.continuous", f"That vital comes from the {device_label}, which reports continuously; no measurement is needed.", v
+
+
+def measurement_result(device_label: str, rows: list[tuple[VitalSpec, float]], age_s: float) -> Rendered:
+    """The readings of one completed on-demand measurement, each with its range verdict."""
+    v: dict[str, str] = {"device": device_label, "age": spoken_age(age_s)}
+    parts, verdicts = [], []
+    for spec, value in rows:
+        v[f"{spec.kind}.value"] = spec.fmt(value)
+        parts.append(f"{spec.label} {spec.fmt(value)}")
+        phrase, rv = _range_phrase(spec, value)
+        v |= {f"{spec.kind}.{n}": x for n, x in rv.items()}
+        verdicts.append((spec.label, phrase))
+    unit = rows[0][0].spoken_unit if rows else ""
+    if all(p == "Within the reference range." for _, p in verdicts):
+        verdict = "Both within the reference range." if len(rows) == 2 else "Within the reference range."
+    else:
+        verdict = " ".join(f"{label.capitalize()}: {p[0].lower()}{p[1:]}" for label, p in verdicts)
+    text = f"{device_label.capitalize()} measurement complete, {v['age']}: {', '.join(parts)} {unit}. {verdict}"
+    return "measurement.result", text, v

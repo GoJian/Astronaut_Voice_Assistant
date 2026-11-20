@@ -1,7 +1,10 @@
 """Synthetic crew vitals. Deterministic for a given seed. Fictional data only.
 
 Each scenario gives, per vital, a baseline curve over elapsed minutes, noise, and a sensor
-interval. Scenarios also model sensor problems (dropout, implausible spikes) so the core's
+interval. Vitals from a continuous device (the profile's wearable) stream at that interval.
+Vitals from an on-demand device (the blood-pressure cuff) are measured only when the core
+holds a pending request, `duration_s` after it was made; `baseline=True` also takes one
+measurement at the start, so a new record has a value. Scenarios also model sensor problems (dropout, implausible spikes) so the core's
 handling of stale and faulty data can be exercised.
 
     sim = Simulator(core, "fever", start=clock.now())
@@ -56,8 +59,8 @@ def _nominal_sensors(**overrides: Sensor) -> dict[str, Sensor]:
         "spo2": Sensor(_const(98), 0.4, 10),
         "resp_rate": Sensor(_const(14), 0.6, 30),
         "temp_c": Sensor(_const(36.8), 0.05, 60),
-        "bp_sys": Sensor(_const(118), 3.0, 600),
-        "bp_dia": Sensor(_const(76), 2.0, 600),
+        "bp_sys": Sensor(_const(118), 3.0, 0),  # on demand (bp_cuff): measured when requested
+        "bp_dia": Sensor(_const(76), 2.0, 0),
     }
     base.update(overrides)
     return base
@@ -116,6 +119,7 @@ class Simulator:
         seed: int = 7,
         crew_id: str = "CM-1",
         offset_min: float = 0.0,
+        baseline: bool = False,
     ):
         """`offset_min` starts the scenario that far along its curves at `start`, without
         writing any history (used when switching scenario on a record that already has data)."""
@@ -127,14 +131,36 @@ class Simulator:
         self.offset_min = float(offset_min)
         self.rng = random.Random(seed)
         self.crew_id = crew_id
-        self._next = {kind: self.start for kind in self.scenario.sensors}
+        devices = core.profile.devices
+        self.on_demand = {k for k in self.scenario.sensors if devices[core.profile.vitals[k].device].on_demand}
+        self._next = {kind: self.start for kind in self.scenario.sensors if kind not in self.on_demand}
         self._count = {kind: 0 for kind in self.scenario.sensors}
         self.emitted = 0
+        if baseline:
+            for kind in sorted(self.on_demand):
+                core.ingest(kind, round(self._value(kind, self.start), 2), ts=self.start, crew_id=crew_id, source=f"sim:{self.scenario.name}:baseline")
+
+    def _value(self, kind: str, ts: float) -> float:
+        sensor = self.scenario.sensors[kind]
+        return sensor.curve((ts - self.start) / 60 + self.offset_min) + self.rng.gauss(0, sensor.noise)
+
+    def _fulfil(self, t: float) -> int:
+        """Complete the core's pending on-demand measurements that are due by t."""
+        n = 0
+        for m in self.core.pending_measurements(self.crew_id):
+            dev = self.core.profile.devices[m.device]
+            ts = m.ts + dev.duration_s
+            if ts > t:
+                continue
+            values = {k: round(self._value(k, ts), 2) for k in dev.vitals if k in self.scenario.sensors}
+            self.core.complete_measurement(m.id, values, ts, source=f"sim:{self.scenario.name}")
+            n += len(values)
+        return n
 
     def run_until(self, t: float) -> int:
         """Emit, in time order, every reading due at or before t. Returns how many were emitted."""
         n = 0
-        while True:
+        while self._next:
             kind = min(self._next, key=self._next.get)
             ts = self._next[kind]
             if ts > t:
@@ -151,5 +177,6 @@ class Simulator:
                 value = sensor.curve(minutes) + self.rng.gauss(0, sensor.noise)
             self.core.ingest(kind, round(value, 2), ts=ts, crew_id=self.crew_id, source=f"sim:{self.scenario.name}")
             n += 1
+        n += self._fulfil(t)
         self.emitted += n
         return n

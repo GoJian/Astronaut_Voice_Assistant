@@ -473,14 +473,25 @@ document.addEventListener("keydown", resumeAudio);
 // ---------------------------------------------------------------------------------
 // Crew-health panel: the mission core's state, polled from the gateway. Values are the
 // core's own (formatted at the profile's precision); nothing here comes from the model.
-type VitalRow = { kind: string; label: string; unit: string; value: string | null; age_s: number | null; max_age_s: number; normal: [string, string]; status: string };
+type VitalRow = {
+  kind: string; label: string; unit: string; value: string | null; age_s: number | null; max_age_s: number;
+  normal: [string, string]; status: string; device: string; acquisition: "continuous" | "on_demand";
+};
+type Device = { label: string; acquisition: string; duration_s: number; pending_s: number | null };
+type History = {
+  kind: string; label: string; unit: string; now: number; minutes: number; normal: [string, string];
+  critical: [string, string]; acquisition: string;
+  readings: { ts: number; value: string | null; quality: string; source: string }[];
+};
 type HealthSnapshot = {
   // scenario.stage: beginning | developing | full, or "<n> min in"
   crew: string;
   profile: string;
   vitals: VitalRow[];
-  escalations: { id: number; reason: string; status: string; age_s: number; ack_by: string | null }[];
-  symptoms: { label: string; onset: string; severity: number; red_flag: boolean; age_s: number }[];
+  now: number;
+  escalations: { id: number; reason: string; status: string; ts: number; age_s: number; ack_by: string | null }[];
+  symptoms: { label: string; onset: string; severity: number; red_flag: boolean; notes: string; ts: number; age_s: number }[];
+  devices: Record<string, Device>;
   intake: { active: boolean; step: string | null };
   scenario: { name: string; stage: string; description: string };
   scenarios: Record<string, string>;
@@ -508,6 +519,10 @@ function ago(s: number | null): string {
   return `${Math.round(s / 3600)} h ago`;
 }
 
+function clock(ts: number): string {
+  return new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
 function esc(t: string): string {
   return t.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 }
@@ -518,11 +533,20 @@ function renderHealth(h: HealthSnapshot) {
     .map((v) => {
       const value = v.value == null ? "–" : esc(v.value);
       const freshness = v.status === "stale" ? `last reading ${ago(v.age_s)}, older than ${Math.round(v.max_age_s / 60)} min` : ago(v.age_s);
-      return `<li class="${v.status}">
-        <span class="name" title="${esc(v.label)}">${esc(v.label)}</span>
+      const dev = h.devices?.[v.device];
+      const source =
+        v.acquisition === "continuous"
+          ? `<span class="src live" title="Streamed continuously by the ${esc(dev?.label ?? "sensor")}">live</span>`
+          : dev?.pending_s != null
+            ? `<span class="src pending">measuring… ${Math.round(dev.pending_s)}/${dev.duration_s} s</span>`
+            : `<span class="src on-request" title="Measured only when asked">on request</span> <button class="measure" data-kind="${v.kind}">Measure</button>`;
+      const open = openKind === v.kind;
+      return `<li class="${v.status}${open ? " open" : ""}" data-kind="${v.kind}" title="Show history">
+        <span class="name">${esc(v.label)}</span>
         <span class="chip ${v.status}">${STATUS_LABEL[v.status] ?? v.status}</span>
         <span class="val">${value}<span class="unit">${esc(v.unit)}</span></span>
-        <span class="meta">${freshness}${freshness ? " · " : ""}ref ${esc(v.normal[0])}–${esc(v.normal[1])}</span>
+        <span class="meta">${source} · ${freshness}${freshness ? " · " : ""}ref ${esc(v.normal[0])}–${esc(v.normal[1])}</span>
+        ${open ? `<div class="history" id="history">${historyHtml ?? '<p class="muted">Loading…</p>'}</div>` : ""}
       </li>`;
     })
     .join("");
@@ -532,14 +556,14 @@ function renderHealth(h: HealthSnapshot) {
     ? h.escalations
         .slice()
         .reverse()
-        .map((e) => `<li class="${e.status}">#${e.id} ${esc(e.reason)}<span class="when">${e.status === "raised" ? "raised, not yet acknowledged" : `acknowledged by ${esc(e.ack_by ?? "?")}`} · ${ago(e.age_s)}</span></li>`)
+        .map((e) => `<li class="${e.status}">#${e.id} ${esc(e.reason)}<span class="when">${e.status === "raised" ? "raised, not yet acknowledged" : `acknowledged by ${esc(e.ack_by ?? "?")}`} · ${clock(e.ts)} (${ago(e.age_s)})</span></li>`)
         .join("")
     : '<li class="muted">None.</li>';
   symptomsEl.innerHTML = h.symptoms.length
     ? h.symptoms
         .slice()
         .reverse()
-        .map((s) => `<li>${esc(s.label)}${s.red_flag ? " ⚑" : ""}, severity ${s.severity}/10<span class="when">started ${esc(s.onset)} · logged ${ago(s.age_s)}</span></li>`)
+        .map((s) => `<li>${esc(s.label)}${s.red_flag ? " ⚑" : ""}, severity ${s.severity}/10${s.notes ? `<span class="notes">“${esc(s.notes)}”</span>` : ""}<span class="when">started ${esc(s.onset)} · logged ${clock(s.ts)} (${ago(s.age_s)})</span></li>`)
         .join("")
     : '<li class="muted">None.</li>';
   intakeEl.hidden = !h.intake.active;
@@ -551,10 +575,94 @@ function renderHealth(h: HealthSnapshot) {
   scenarioDesc.textContent = h.scenarios[scenarioSelect.value] ?? "";
 }
 
+// History of one vital, opened by clicking its row: a chart of the window with the reference
+// band, and the latest readings with their clock times. Faults are marked, never valued.
+let openKind: string | null = null;
+let historyHtml: string | null = null;
+let historyMinutes = 30;
+
+function sparkline(hist: History): string {
+  const W = 260, H = 64, P = 4;
+  const t0 = hist.now - hist.minutes * 60;
+  const valid = hist.readings.filter((r) => r.value != null).map((r) => ({ ts: r.ts, v: Number(r.value) }));
+  const lo = Number(hist.normal[0]), hi = Number(hist.normal[1]);
+  const vs = valid.map((p) => p.v);
+  let ymin = Math.min(lo, ...vs), ymax = Math.max(hi, ...vs);
+  const pad = (ymax - ymin) * 0.1 || 1;
+  ymin -= pad; ymax += pad;
+  const x = (ts: number) => P + ((ts - t0) / (hist.now - t0)) * (W - 2 * P);
+  const y = (v: number) => H - P - ((v - ymin) / (ymax - ymin)) * (H - 2 * P);
+  const band = `<rect class="band" x="${P}" width="${W - 2 * P}" y="${y(hi)}" height="${y(lo) - y(hi)}"/>`;
+  const marks =
+    valid.length > 40
+      ? `<polyline class="line" points="${valid.map((p) => `${x(p.ts).toFixed(1)},${y(p.v).toFixed(1)}`).join(" ")}"/>`
+      : valid.map((p) => `<circle class="dot" cx="${x(p.ts).toFixed(1)}" cy="${y(p.v).toFixed(1)}" r="2.5"/>`).join("");
+  const faults = hist.readings
+    .filter((r) => r.value == null)
+    .map((r) => `<line class="fault" x1="${x(r.ts).toFixed(1)}" x2="${x(r.ts).toFixed(1)}" y1="${H - P}" y2="${H - P - 8}"/>`)
+    .join("");
+  return `<svg viewBox="0 0 ${W} ${H}" class="spark" role="img" aria-label="${esc(hist.label)} over the last ${hist.minutes} minutes">${band}${marks}${faults}</svg>`;
+}
+
+function renderHistory(hist: History): string {
+  const faults = hist.readings.filter((r) => r.value == null).length;
+  const rows = hist.readings
+    .slice(-8)
+    .reverse()
+    .map((r) => `<tr class="${r.quality}"><td>${clock(r.ts)}</td><td>${r.value == null ? "sensor fault" : `${esc(r.value)} ${esc(hist.unit)}`}</td></tr>`)
+    .join("");
+  const windows = [30, 120, 720].map((m) => `<button class="win${m === historyMinutes ? " on" : ""}" data-min="${m}">${m < 60 ? `${m} min` : `${m / 60} h`}</button>`).join("");
+  return `<div class="hist-head">${windows}</div>
+    ${hist.readings.length ? sparkline(hist) : ""}
+    <p class="muted">${hist.readings.length} reading${hist.readings.length === 1 ? "" : "s"} in the last ${historyMinutes < 60 ? `${historyMinutes} min` : `${historyMinutes / 60} h`}${faults ? ` · ${faults} sensor fault${faults === 1 ? "" : "s"}` : ""} · shaded: reference ${esc(hist.normal[0])}–${esc(hist.normal[1])}</p>
+    ${rows ? `<table class="readings">${rows}</table>` : '<p class="muted">No readings in this window.</p>'}`;
+}
+
+async function fetchHistory() {
+  if (!openKind) return;
+  const kind = openKind;
+  const r = await fetch(`/api/health/history?kind=${encodeURIComponent(kind)}&minutes=${historyMinutes}`);
+  if (r.ok && openKind === kind) {
+    historyHtml = renderHistory(await r.json());
+    const el = document.getElementById("history");
+    if (el) el.innerHTML = historyHtml;
+  }
+}
+
+vitalsEl.addEventListener("click", async (ev) => {
+  const target = ev.target as HTMLElement;
+  const measure = target.closest<HTMLButtonElement>("button.measure");
+  if (measure) {
+    measure.disabled = true;
+    const r = await fetch("/api/health/measure", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: measure.dataset.kind }),
+    });
+    const d = await r.json();
+    system(r.ok ? d.readout.text : `Measurement not started: ${d.detail}`);
+    await pollHealth();
+    return;
+  }
+  const win = target.closest<HTMLButtonElement>("button.win");
+  if (win) {
+    historyMinutes = Number(win.dataset.min);
+    await fetchHistory();
+    return;
+  }
+  if (target.closest(".history")) return;
+  const li = target.closest<HTMLLIElement>("li[data-kind]");
+  if (!li) return;
+  openKind = openKind === li.dataset.kind ? null : li.dataset.kind!;
+  historyHtml = null;
+  await pollHealth();
+});
+
 async function pollHealth() {
   try {
     const r = await fetch("/api/health");
     if (r.ok) renderHealth(await r.json());
+    await fetchHistory();
   } catch {
     /* gateway unreachable: the service pills already say so */
   }

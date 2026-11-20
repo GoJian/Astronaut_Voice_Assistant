@@ -8,15 +8,25 @@
 #   normal:    outside this, a reading is reported as above or below the reference range
 #   critical:  outside this, the core raises an escalation to the (simulated) crew medical officer
 #   max_age_s: a reading older than this is stale and is never presented as current
+#   device:    which device measures it (see devices below)
+#
+# 0.2: devices. A continuous device streams readings the core subscribes to, so its latest
+# reading can be read at any time. An on-demand device takes a measurement only when asked
+# (a blood-pressure cuff); the result arrives after duration_s and is announced.
 
 id: crew-health
-version: "0.1"
+version: "0.2"
 title: "Crew health monitoring (fictional profile)"
 disclaimer: >-
   Simulated data and fictional reference ranges. Not a diagnosis and not medical advice.
 
+devices:
+  wearable: {label: wearable monitor, acquisition: continuous}
+  bp_cuff: {label: blood pressure, acquisition: on_demand, duration_s: 30}
+
 vitals:
   heart_rate:
+    device: wearable
     label: heart rate
     unit: bpm
     spoken_unit: beats per minute
@@ -26,6 +36,7 @@ vitals:
     critical: [40, 130]
     max_age_s: 120
   spo2:
+    device: wearable
     label: blood oxygen saturation
     unit: "%"
     spoken_unit: percent
@@ -35,6 +46,7 @@ vitals:
     critical: [90, 100]
     max_age_s: 120
   resp_rate:
+    device: wearable
     label: respiratory rate
     unit: breaths/min
     spoken_unit: breaths per minute
@@ -44,6 +56,7 @@ vitals:
     critical: [8, 30]
     max_age_s: 120
   temp_c:
+    device: wearable
     label: body temperature
     unit: "°C"
     spoken_unit: degrees Celsius
@@ -53,6 +66,7 @@ vitals:
     critical: [35.0, 39.5]
     max_age_s: 900
   bp_sys:
+    device: bp_cuff
     label: systolic blood pressure
     unit: mmHg
     spoken_unit: millimeters of mercury
@@ -62,6 +76,7 @@ vitals:
     critical: [80, 180]
     max_age_s: 3600
   bp_dia:
+    device: bp_cuff
     label: diastolic blood pressure
     unit: mmHg
     spoken_unit: millimeters of mercury

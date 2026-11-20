@@ -10,6 +10,8 @@ Routes:
   GET   /api/health       crew-health snapshot for the panel (simulated data)
   POST  /api/health/scenario  {"scenario": str, "stage": "beginning"|"developing"|"full"} (or
                         "elapsed_min": float): switch the simulation
+  GET   /api/health/history?kind=heart_rate&minutes=60   readings of one vital, oldest first
+  POST  /api/health/measure  {"kind": "bp_sys"}: ask an on-demand device for a measurement
 
 Media and conversation events then flow over WebRTC (audio + RTVI data channel);
 see docs/interface.md for the message contract.
@@ -161,6 +163,34 @@ async def health_scenario(req: ScenarioRequest):
         raise HTTPException(status_code=422, detail="elapsed_min must be 0 to 120")
     try:
         return health.set_scenario(req.scenario, req.elapsed_min, stage=req.stage)
+    except KeyError as e:
+        raise HTTPException(status_code=422, detail=str(e).strip('"')) from None
+
+
+class MeasureRequest(BaseModel):
+    kind: str
+
+
+@app.get("/api/health/history")
+async def health_history(kind: str, minutes: float = 60):
+    if not health:
+        raise HTTPException(status_code=404, detail="mission core disabled (CHOANA_HEALTH=0)")
+    if not 1 <= minutes <= 24 * 60:
+        raise HTTPException(status_code=422, detail="minutes must be 1 to 1440")
+    try:
+        return health.history(kind, minutes)
+    except KeyError as e:
+        raise HTTPException(status_code=422, detail=str(e).strip('"')) from None
+
+
+@app.post("/api/health/measure")
+async def health_measure(req: MeasureRequest):
+    """Start an on-demand measurement (the simulated blood-pressure cuff). The result is stored
+    like any reading and read out in any open voice session."""
+    if not health:
+        raise HTTPException(status_code=404, detail="mission core disabled (CHOANA_HEALTH=0)")
+    try:
+        return health.request_measurement(req.kind)
     except KeyError as e:
         raise HTTPException(status_code=422, detail=str(e).strip('"')) from None
 

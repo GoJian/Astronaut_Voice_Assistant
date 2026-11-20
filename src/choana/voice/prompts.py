@@ -48,7 +48,10 @@ its tools. The core reads its answer aloud itself, word for word, as a verified 
 readout. Never state, repeat, round, or estimate a health value yourself, not \
 even one you heard earlier. If a value is needed, call the tool again.
 - For how the crew member is doing overall, use get_vitals: one readout that \
-names only what needs attention. Use get_vital for one specific vital.
+names what needs attention and when each vital was measured. Use get_vital for one specific vital.
+- Blood pressure is measured only on request. When the crew member asks to measure it, \
+or a reading is not current and they want a new one, call measure_vital. The result is read \
+out by itself when it is ready; do not say a value or promise a time yourself.
 - For whether a vital is rising, falling, or how it has changed, use get_trend.
 - Call the tool directly, without announcing it, and never guess what it will \
 say. Never say you are checking unless you call a tool in the same reply.

@@ -127,6 +127,9 @@ class HealthCore:
             prefix, pv = R.vital_fault_prefix(spec, now - newest.ts)
             tid, text, values = rendered
             rendered = (tid + "+fault", f"{prefix} {text}", {**values, **pv})
+        if self.device(kind).on_demand and rendered[0] in ("vital.stale", "vital.missing"):
+            tid, text, values = rendered
+            rendered = (tid, f"{text} It can be measured on request.", values)
         return self._emit(rendered, actor)
 
     def vitals_overview(self, crew_id: str = "CM-1", actor: str = "CM-1") -> VerifiedUtterance:
@@ -139,7 +142,7 @@ class HealthCore:
             rows.append(
                 (spec, self.status(kind, crew_id), valid.value if valid else None, (now - valid.ts) if valid else None)
             )
-        return self._emit(R.vitals_overview(rows), actor)
+        return self._emit(R.vitals_overview(rows, self.profile.devices), actor)
 
     def vitals(self, crew_id: str = "CM-1", actor: str = "CM-1") -> list[VerifiedUtterance]:
         return [self.vital(kind, crew_id, actor) for kind in self.profile.vitals]
@@ -166,6 +169,83 @@ class HealthCore:
         rows: list[Reading] = self.store.readings_since(crew_id, kind, now - window)
         latest_age = now - rows[-1].ts if rows else None
         return self._emit(R.vital_trend(spec, window, [r.value for r in rows], latest_age), actor)
+
+    # ---- on-demand measurements -------------------------------------------------------
+    def device(self, kind_or_device: str):
+        """The device for a vital kind, or a device by id."""
+        if kind_or_device in self.profile.devices:
+            return self.profile.devices[kind_or_device]
+        return self.profile.devices[self._spec(kind_or_device).device]
+
+    def request_measurement(self, kind: str, operator: str, crew_id: str | None = None) -> tuple[VerifiedUtterance, int | None]:
+        """Ask the device that measures `kind` for a new measurement. Continuous devices need
+        none. Returns the readout and the measurement id (None if nothing was requested)."""
+        crew_id = crew_id or operator
+        self._check_crew(crew_id)
+        dev = self.device(kind)
+        now = self.clock.now()
+        if not dev.on_demand:
+            return self._emit(R.measurement_continuous(dev.label), operator), None
+        pending = [m for m in self.store.measurements(crew_id, "pending") if m.device == dev.id]
+        if pending:
+            return self._emit(R.measurement_pending(dev.label, now - pending[-1].ts), operator), pending[-1].id
+        mid = self.store.add_measurement(now, crew_id, dev.id, operator)
+        self.store.audit(now, operator, "measurement_requested", measurement_id=mid, device=dev.id)
+        return self._emit(R.measurement_started(dev.label, dev.duration_s), operator), mid
+
+    def pending_measurements(self, crew_id: str | None = None):
+        return self.store.measurements(crew_id, "pending")
+
+    def complete_measurement(self, mid: int, values: dict[str, float], ts: float, source: str) -> None:
+        """Device side: store the readings of a requested measurement and mark it complete."""
+        m = [x for x in self.store.measurements(status="pending", limit=1000) if x.id == mid]
+        if not m:
+            raise KeyError(f"no pending measurement {mid}")
+        for kind, value in values.items():
+            self.ingest(kind, value, ts=ts, crew_id=m[0].crew_id, source=source)
+        self.store.complete_measurement(mid, ts)
+        self.store.audit(self.clock.now(), source, "measurement_complete", measurement_id=mid)
+
+    def measurement_readout(self, mid: int, actor: str = "core") -> VerifiedUtterance:
+        m = [x for x in self.store.measurements(limit=1000) if x.id == mid]
+        if not m or m[0].status != "complete":
+            raise KeyError(f"no completed measurement {mid}")
+        dev = self.profile.devices[m[0].device]
+        rows = []
+        for kind in dev.vitals:
+            r = [x for x in self.store.readings_since(m[0].crew_id, kind, m[0].done_ts) if x.ts == m[0].done_ts]
+            if r:
+                rows.append((self._spec(kind), r[-1].value))
+        if not rows:  # the device returned only implausible values
+            return self._emit((
+                "measurement.fault",
+                f"The {dev.label} measurement was rejected as a sensor fault. It can be measured again on request.",
+                {"device": dev.label},
+            ), actor)
+        return self._emit(R.measurement_result(dev.label, rows, self.clock.now() - m[0].done_ts), actor)
+
+    # ---- history (display) ------------------------------------------------------------
+    def history(self, kind: str, minutes: float = 60, crew_id: str = "CM-1") -> dict:
+        """Readings of one vital for a display, formatted at the profile's precision. Faults are
+        listed as faults, without their value."""
+        spec = self._spec(kind)
+        self._check_crew(crew_id)
+        now = self.clock.now()
+        rows = self.store.history(crew_id, kind, now - float(minutes) * 60)
+        return {
+            "kind": kind,
+            "label": spec.label,
+            "unit": spec.unit,
+            "now": now,
+            "minutes": minutes,
+            "normal": [spec.fmt(spec.normal[0]), spec.fmt(spec.normal[1])],
+            "critical": [spec.fmt(spec.critical[0]), spec.fmt(spec.critical[1])],
+            "acquisition": self.device(kind).acquisition,
+            "readings": [
+                {"ts": r.ts, "value": spec.fmt(r.value) if r.quality == "valid" else None, "quality": r.quality, "source": r.source}
+                for r in rows
+            ],
+        }
 
     # ---- symptoms: intake -----------------------------------------------------------
     def _prompt(self, step: str) -> Hint:
@@ -363,15 +443,20 @@ class HealthCore:
                     "max_age_s": spec.max_age_s,
                     "normal": [spec.fmt(spec.normal[0]), spec.fmt(spec.normal[1])],
                     "status": self.status(kind, crew_id),
+                    "device": spec.device,
+                    "acquisition": self.device(kind).acquisition,
                 }
             )
+        pending = {m.device: round(now - m.ts, 1) for m in self.store.measurements(crew_id, "pending")}
         escalations = [
-            {"id": e.id, "reason": e.reason, "status": e.status, "age_s": round(now - e.ts, 1), "ack_by": e.ack_by}
+            {"id": e.id, "reason": e.reason, "status": e.status, "ts": e.ts, "age_s": round(now - e.ts, 1), "ack_by": e.ack_by}
             for e in self.store.escalations(crew_id)
         ]
         symptoms = [
             {
                 "label": self.profile.symptoms[s.category].label,
+                "notes": s.notes,
+                "ts": s.ts,
                 "onset": self.profile.onset[s.onset],
                 "severity": s.severity,
                 "red_flag": s.red_flag,
@@ -381,12 +466,17 @@ class HealthCore:
         ]
         return {
             "profile": self.profile.ref,
+            "now": now,
             "disclaimer": self.profile.disclaimer,
             "crew_id": crew_id,
             "crew": self.crew[crew_id],
             "vitals": vitals,
             "escalations": escalations,
             "symptoms": symptoms,
+            "devices": {
+                d.id: {"label": d.label, "acquisition": d.acquisition, "duration_s": d.duration_s, "pending_s": pending.get(d.id)}
+                for d in self.profile.devices.values()
+            },
             "intake": self.intake_status(crew_id),
         }
 
