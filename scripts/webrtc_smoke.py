@@ -248,6 +248,18 @@ async def main() -> int:
         send("client-message", {"t": "set-voice", "d": {"voice": "leo"}})
         _, v = await client.wait_for(server_msg("choana-voice"), 10, since=t3)
         check("set-voice confirmed", v["data"].get("voice") == "leo", f"voice {v['data'].get('voice')}")
+        if sess["data"].get("health"):
+            print("6. verified readout (mission core)")
+            t4 = time.perf_counter()
+            send("send-text", {"content": "What's my blood oxygen right now?", "options": {"run_immediately": True}})
+            _, ro = await client.wait_for(server_msg("choana-readout"), 30, since=t4)
+            check("choana-readout", bool(ro["data"].get("provenance_id")), repr(ro["data"].get("text"))[:90])
+            _, out = await client.wait_for(is_type("bot-output", output_type="verified"), 30, since=t4)
+            check("readout spoken verbatim", out["data"].get("text") == ro["data"].get("text"), "")
+            await client.wait_for(is_type("bot-stopped-speaking"), 60, since=t4)
+            spoken = [m["data"]["text"] for t, m in client.events if t >= t4 and m.get("type") == "bot-output"
+                      and m["data"].get("output_type") == "sentence" and m["data"].get("spoken_status") == "new"]
+            check("model added no values", not any(c.isdigit() for c in " ".join(spoken)), repr(spoken)[:90])
     except asyncio.TimeoutError:
         seen = [m.get("type") for _, m in client.events[-12:]]
         check("timed out waiting for an event", False, f"last events: {seen}")

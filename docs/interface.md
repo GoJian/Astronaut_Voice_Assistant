@@ -17,6 +17,8 @@ Pipecat publishes RTVI client SDKs for the web (`@pipecat-ai/client-js` with `@p
 | `PATCH` | `/api/offer` | Trickle ICE: `{pc_id, candidates: [{candidate, sdp_mid, sdp_mline_index}]}` |
 | `GET` | `/api/status` | `{services: {llm, asr, tts: {ok, ms, url}}, sessions: {active, max}, llm_model}` |
 | `GET` | `/api/config` | `{voices, voice_info, default_voice, llm_model, tts_engine}`. `voice_info[name]` is `{pitch: "higher"\|"lower", f0_hz}`, measured from the voice; don't infer anything from the names. |
+| `GET` | `/api/health` | Crew-health snapshot for a crew display: `{crew, profile, vitals: [{kind, label, unit, value, age_s, max_age_s, normal, status}], escalations, symptoms, intake, scenario, scenarios}`. `status` is `normal`, `high`, `low`, `stale`, `missing` or `fault`. Values are the core's own, formatted at the profile's precision. Simulated data. |
+| `POST` | `/api/health/scenario` | `{scenario, elapsed_min}`: switch the simulated scenario (0–120 min in). Simulation control only; it cannot edit, delete or acknowledge anything. |
 | `GET` | `/` | the web UI (static files from `web/dist`) |
 
 `POST /api/offer` returns **429** when `CHOANA_MAX_SESSIONS` sessions (default 2) are already active. The speech servers handle one utterance at a time, so more concurrent sessions would queue each other.
@@ -37,17 +39,17 @@ Clients send `ping…` strings about once a second as keepalive, and JSON messag
 
 ### Bot → client (standard RTVI, as used by the web UI)
 
-`bot-ready`, `user-started-speaking`, `user-stopped-speaking`, `user-transcription` (`{text, final}`), `bot-llm-started`, `bot-output` (sentences: `{text, output_type: "sentence", spoken_status}`), `bot-started-speaking`, `bot-stopped-speaking`, `bot-interrupted`, `metrics`, `error`.
+`bot-ready`, `user-started-speaking`, `user-stopped-speaking`, `user-transcription` (`{text, final}`), `bot-llm-started`, `bot-output` (`{text, output_type, segment_id, spoken_status}`; `output_type` is `"sentence"` for model speech and `"verified"` for a spoken readout; each segment arrives as `"new"`, then `"completed"`), `bot-started-speaking`, `bot-stopped-speaking`, `bot-interrupted`, `metrics`, `error`.
 
 ### Bot → client (Choana `server-message`s)
 
 | `data.type` | Fields | When |
 |---|---|---|
-| `choana-session` | `session_id, voice, voices, llm_model` | once, after `client-ready` |
+| `choana-session` | `session_id, voice, voices, llm_model, health` | once, after `client-ready`. `health` is true when the mission core is connected. |
 | `choana-latency` | `turn, user_text, vad_stop_ms, stt_final_ms, turn_end_ms, llm_first_ms, tts_first_ms, bot_speaking_ms, interrupted_before_reply` | after each turn, when the bot starts speaking. Times are ms after the estimated end of the user's speech, measured on the server. |
 | `choana-voice` | `voice` | after `set-voice` |
-
-Reserved for Milestone 2: `choana-readout`, a **verified readout** from the mission core. Its payload is the core's `VerifiedUtterance` as the MCP tools return it: `{provenance_id, template_id, text, values, profile_ref, ts}` (see [health-module.md](health-module.md)). Clients must render it differently from model speech. The web UI already shows a `MODEL` badge on everything the LLM says, and has a `VERIFIED` style ready.
+| `choana-readout` | `provenance_id, template_id, text, values, profile_ref, ts` | each **verified readout** from the mission core, just before it is spoken (verbatim, after a two-tone earcon). Clients must render it apart from model speech; the web UI shows it as `VERIFIED`, with its provenance. |
+| `choana-guard` | `blocked, matched, replacement` | the model's own text stated a health value and was replaced before it was spoken |
 
 ## Input modes
 

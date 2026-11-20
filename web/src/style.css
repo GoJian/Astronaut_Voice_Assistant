@@ -76,10 +76,20 @@ kbd {
 
 /* ---- layout ------------------------------------------------------------------- */
 .layout {
-  flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 20px;
-  padding: 20px 24px; max-width: 1280px; width: 100%; margin: 0 auto;
+  flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 300px 320px; gap: 20px;
+  padding: 20px 24px; max-width: 1560px; width: 100%; margin: 0 auto; align-items: start;
 }
-@media (max-width: 900px) { .layout { grid-template-columns: minmax(0, 1fr); } }
+.layout > .conversation { grid-row: span 2; }
+/* Medium: the health panel moves under the controls column. */
+@media (max-width: 1200px) {
+  .layout { grid-template-columns: minmax(0, 1fr) 340px; }
+  .layout > .health { grid-column: 2; grid-row: 2; }
+}
+@media (max-width: 900px) {
+  .layout { grid-template-columns: minmax(0, 1fr); }
+  .layout > .conversation { grid-row: auto; }
+  .layout > .health { grid-column: auto; grid-row: auto; }
+}
 
 .conversation {
   display: flex; flex-direction: column; min-height: 0; height: calc(100vh - 110px);
@@ -168,3 +178,39 @@ button.ptt-held { background: var(--accent); color: var(--accent-ink); }
 .settings label { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 13px; margin-bottom: 8px; color: var(--muted); }
 .settings select { flex: 0 1 190px; min-width: 0; max-width: 65%; text-overflow: ellipsis; overflow: hidden; padding: 6px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel-2); color: var(--text); }
 .legend-panel p { font-size: 12px; color: var(--muted); margin: 6px 0; line-height: 1.5; }
+
+/* ---- verified readouts in the transcript -------------------------------------- */
+.msg.readout { align-self: flex-start; background: var(--panel-2); border: 1px solid var(--accent); border-left-width: 4px; border-bottom-left-radius: 4px; }
+.msg.readout .prov { font: 10px ui-monospace, monospace; color: var(--muted); }
+.msg.guard { align-self: center; max-width: 90%; background: none; color: var(--warn); font-size: 12px; padding: 2px; }
+
+/* ---- crew-health panel -------------------------------------------------------- */
+.health { min-width: 0; }
+.health-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.health-head h2 { margin: 0; }
+.health h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 16px 0 6px; }
+.health .count { color: var(--bad); }
+.sim-note { font-size: 11px; color: var(--warn); margin: 6px 0 2px; }
+.crew { font-size: 12px; color: var(--muted); margin: 0 0 8px; }
+.muted { color: var(--muted); font-size: 12px; }
+.vitals, .records { list-style: none; padding: 0; margin: 0; }
+.vitals li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; padding: 7px 0; border-bottom: 1px solid var(--line); }
+.vitals li:last-child { border-bottom: none; }
+.vitals .name { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vitals .val { font: 600 18px ui-monospace, monospace; grid-column: 1; }
+.vitals .val .unit { font-size: 11px; font-weight: 400; color: var(--muted); margin-left: 3px; }
+.vitals .chip { grid-column: 2; grid-row: 1 / span 2; align-self: center; justify-self: end; font: 600 10px ui-monospace, monospace; letter-spacing: 0.05em; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--line); text-transform: uppercase; }
+.vitals .meta { grid-column: 1 / -1; font-size: 11px; color: var(--muted); }
+.chip.normal { color: var(--ok); border-color: var(--ok); }
+.chip.high, .chip.low { color: var(--warn); border-color: var(--warn); }
+.chip.stale, .chip.missing { color: var(--muted); border-style: dashed; }
+.chip.fault { color: var(--bad); border-color: var(--bad); }
+.vitals li.stale .val, .vitals li.missing .val { color: var(--muted); text-decoration: line-through; }
+.records li { font-size: 12px; padding: 6px 8px; border-radius: 8px; background: var(--panel-2); margin-bottom: 6px; line-height: 1.4; }
+.records li.raised { border: 1px solid var(--bad); }
+.records li .when { display: block; color: var(--muted); font-size: 11px; }
+.intake { font-size: 12px; color: var(--accent); margin: 8px 0 0; }
+.sim-control { margin-top: 16px; font-size: 12px; }
+.sim-control summary { cursor: pointer; color: var(--muted); }
+.sim-control label { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 8px 0; color: var(--muted); }
+.sim-control select { min-width: 0; max-width: 60%; padding: 4px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel-2); color: var(--text); }

@@ -39,6 +39,34 @@
         </form>
       </section>
 
+      <aside class="panel health" id="health-panel" aria-label="Crew health">
+        <div class="health-head">
+          <h2>Crew health</h2>
+          <span class="badge verified" title="Values come from the mission core, not the language model">MISSION CORE</span>
+        </div>
+        <p class="sim-note" id="health-note">Simulated data · fictional reference ranges · not medical advice</p>
+        <p class="crew" id="health-crew">–</p>
+        <ul id="vitals" class="vitals"><li class="muted">Mission core not reachable.</li></ul>
+
+        <h3>Escalations <span class="count" id="esc-count"></span></h3>
+        <ul id="escalations" class="records"><li class="muted">None.</li></ul>
+
+        <h3>Symptoms logged</h3>
+        <ul id="symptoms" class="records"><li class="muted">None.</li></ul>
+        <p class="intake" id="intake-status" hidden></p>
+
+        <details class="sim-control">
+          <summary>Simulation</summary>
+          <p class="muted" id="scenario-desc"></p>
+          <label>Scenario <select id="scenario-select"></select></label>
+          <label>Start at <select id="scenario-elapsed">
+            <option value="0">0 min</option><option value="10" selected>10 min</option>
+            <option value="20">20 min</option><option value="30">30 min</option>
+          </select></label>
+          <button id="scenario-apply" class="secondary">Apply</button>
+        </details>
+      </aside>
+
       <aside class="side">
         <div class="panel controls">
           <div class="orb-wrap">
@@ -91,7 +119,7 @@
         <div class="panel legend-panel">
           <h2>What you hear</h2>
           <p><span class="badge model">MODEL</span> Conversational speech from the language model. Not verified.</p>
-          <p><span class="badge verified">VERIFIED</span> Readouts from the mission core, read verbatim. Available from Milestone 2.</p>
+          <p><span class="badge verified">VERIFIED</span> Readouts from the mission core, read verbatim and preceded by a short two-tone chime. The model never states health values itself.</p>
         </div>
       </aside>
     </main>

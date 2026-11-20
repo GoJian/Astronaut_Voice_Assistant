@@ -31,9 +31,9 @@ See [docs/architecture.md](docs/architecture.md) for the design and [docs/resear
 
 | # | Milestone | Status |
 |---|---|---|
-| 0 | Local voice loop with per-turn latency measurement, a web UI, and a documented client interface | **working in automated tests** (median 650 ms end of speech → reply); first live browser session pending |
+| 0 | Local voice loop with per-turn latency measurement, a web UI, and a documented client interface | **working**, used live (median ~700–750 ms end of speech → reply with the mission core connected) |
 | 1 | Mission core, first domain: simulated crew health (vitals with freshness, symptom intake, escalations, verified readouts), text UI, MCP tools, tests | **built**, text-first ([docs/health-module.md](docs/health-module.md)) |
-| 2 | Connect L1 to L0: tool calls and verified readouts (then a fictional procedure checklist as the second domain) | planned |
+| 2 | Connect L1 to L0: tool calls, verified readouts spoken verbatim with an earcon, output guard, crew-health panel | **built** (first live sessions pending) |
 | 3 | Deliberation layer and a simulated ground link with delay | planned |
 | 4 | Research lane: full-duplex speech models and CSM fine-tuning | planned |
 | 5 | Evaluation suite: interruptions, overlapping talk, noise, adversarial barge-in | planned |

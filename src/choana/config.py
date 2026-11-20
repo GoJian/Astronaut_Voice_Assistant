@@ -8,6 +8,9 @@
   CHOANA_VOICE          default Magpie voice: aria, sofia, leo, jason, john
   CHOANA_TTS_CFG        1 (default) | 0: Magpie classifier-free guidance
   CHOANA_MAX_TOKENS     cap on reply length in tokens (default 160)
+  CHOANA_HEALTH         connect the crew-health mission core (default 1; 0 = Milestone 0 behaviour)
+  CHOANA_HEALTH_SCENARIO simulated scenario at start (default nominal)
+  CHOANA_HEALTH_DB      SQLite file for health data (default: memory, lost on restart)
   CHOANA_TURN_STOP_SECS silence after which a turn ends even if Smart Turn judges it
                         incomplete (default 1.5; Pipecat's default is 3)
   CHOANA_RUN_LABEL      free-text label written with each latency record
@@ -54,6 +57,9 @@ class Config:
     voice: str = field(default_factory=lambda: _env("CHOANA_VOICE", "aria"))
     tts_cfg: bool = field(default_factory=lambda: _env("CHOANA_TTS_CFG", "1") == "1")
     max_tokens: int = field(default_factory=lambda: int(_env("CHOANA_MAX_TOKENS", "160")))
+    health: bool = field(default_factory=lambda: _env("CHOANA_HEALTH", "1") not in ("0", "false", "no"))
+    health_scenario: str = field(default_factory=lambda: _env("CHOANA_HEALTH_SCENARIO", "nominal"))
+    health_db: str = field(default_factory=lambda: _env("CHOANA_HEALTH_DB", ":memory:"))
     turn_stop_secs: float = field(default_factory=lambda: float(_env("CHOANA_TURN_STOP_SECS", "1.5")))
     run_label: str = field(default_factory=lambda: _env("CHOANA_RUN_LABEL", ""))
     log_dir: str = field(default_factory=lambda: _env("CHOANA_LOG_DIR", "logs"))

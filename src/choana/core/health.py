@@ -264,6 +264,17 @@ class HealthCore:
         rows = self.store.escalations(crew_id, "raised" if open_only else None)
         return [self._emit(R.escalation_raised(e.id, e.reason, e.status), actor) for e in rows]
 
+    def empty_readout(self, what: str, actor: str = "CM-1") -> VerifiedUtterance:
+        """'No symptoms on record.' and the like: an empty answer is still a verified answer."""
+        texts = {"symptoms": "No symptoms on record.", "escalations": "No escalations on record."}
+        return self._emit((f"list.empty.{what}", texts[what], {}), actor)
+
+    def escalation_readout(self, esc_id: int, actor: str = "core") -> VerifiedUtterance:
+        match = [e for e in self.store.escalations() if e.id == esc_id]
+        if not match:
+            raise KeyError(f"no escalation {esc_id}")
+        return self._emit(R.escalation_raised(esc_id, match[0].reason, match[0].status), actor)
+
     def acknowledge(self, esc_id: int, actor: str, role: str) -> VerifiedUtterance:
         now = self.clock.now()
         if role != CMO:
@@ -275,6 +286,53 @@ class HealthCore:
         self.store.acknowledge_escalation(esc_id, actor, now)
         self.store.audit(now, actor, "escalation_acknowledged", escalation_id=esc_id)
         return self._emit(R.escalation_raised(esc_id, match[0].reason, "acknowledged"), actor)
+
+    # ---- display snapshot -------------------------------------------------------------
+    def snapshot(self, crew_id: str = "CM-1") -> dict:
+        """Structured state for a crew display (the web panel). Values are formatted at the
+        profile's precision, exactly as readouts state them. Display polling is not audited
+        per read (it would flood the log); spoken readouts are."""
+        self._check_crew(crew_id)
+        now = self.clock.now()
+        vitals = []
+        for kind, spec in self.profile.vitals.items():
+            valid = self.store.latest(crew_id, kind, "valid")
+            vitals.append(
+                {
+                    "kind": kind,
+                    "label": spec.label,
+                    "unit": spec.unit,
+                    "value": spec.fmt(valid.value) if valid else None,
+                    "age_s": round(now - valid.ts, 1) if valid else None,
+                    "max_age_s": spec.max_age_s,
+                    "normal": [spec.fmt(spec.normal[0]), spec.fmt(spec.normal[1])],
+                    "status": self.status(kind, crew_id),
+                }
+            )
+        escalations = [
+            {"id": e.id, "reason": e.reason, "status": e.status, "age_s": round(now - e.ts, 1), "ack_by": e.ack_by}
+            for e in self.store.escalations(crew_id)
+        ]
+        symptoms = [
+            {
+                "label": self.profile.symptoms[s.category].label,
+                "onset": self.profile.onset[s.onset],
+                "severity": s.severity,
+                "red_flag": s.red_flag,
+                "age_s": round(now - s.ts, 1),
+            }
+            for s in self.store.symptoms(crew_id)
+        ]
+        return {
+            "profile": self.profile.ref,
+            "disclaimer": self.profile.disclaimer,
+            "crew_id": crew_id,
+            "crew": self.crew[crew_id],
+            "vitals": vitals,
+            "escalations": escalations,
+            "symptoms": symptoms,
+            "intake": self.intake_status(crew_id),
+        }
 
     # ---- summary --------------------------------------------------------------------
     def summary(self, crew_id: str = "CM-1", actor: str = "CM-1") -> VerifiedUtterance:

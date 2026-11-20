@@ -7,6 +7,8 @@ Routes:
   PATCH /api/offer        trickle ICE candidates for an existing peer connection
   GET   /api/status       health and round-trip time of the LLM, ASR and TTS services
   GET   /api/config       voices and defaults, for building client settings UIs
+  GET   /api/health       crew-health snapshot for the panel (simulated data)
+  POST  /api/health/scenario  {"scenario": str, "elapsed_min": float}: switch the simulation
 
 Media and conversation events then flow over WebRTC (audio + RTVI data channel);
 see docs/interface.md for the message contract.
@@ -29,7 +31,6 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from loguru import logger
-
 from pipecat.transports.base_transport import TransportParams
 from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
 from pipecat.transports.smallwebrtc.request_handler import (
@@ -38,8 +39,10 @@ from pipecat.transports.smallwebrtc.request_handler import (
     SmallWebRTCRequestHandler,
 )
 from pipecat.transports.smallwebrtc.transport import SmallWebRTCTransport
+from pydantic import BaseModel
 
 from choana.config import VOICE_INFO, VOICES, Config
+from choana.core.runtime import HealthRuntime
 from choana.voice.bot import SessionOptions, run_pipeline
 
 CFG = Config()
@@ -48,12 +51,19 @@ WEB_DIR = Path(os.environ.get("CHOANA_WEB_DIR", Path(__file__).resolve().parents
 
 webrtc = SmallWebRTCRequestHandler()
 sessions: dict[str, dict] = {}  # session_id -> {"pc_id", "started", "voice"}
+# One mission core for the gateway: every voice session and the panel share it.
+health: HealthRuntime | None = HealthRuntime(CFG.health_scenario, db=CFG.health_db) if CFG.health else None
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     logger.info(f"Choana gateway: LLM {CFG.llm_url} | ASR {CFG.asr_url} | TTS {CFG.tts_url} | UI {WEB_DIR}")
+    if health:
+        health.start()
+        logger.info(f"Mission core: crew health, scenario {health.scenario} (simulated)")
     yield
+    if health:
+        await health.stop()
     await webrtc.close()
 
 
@@ -67,7 +77,7 @@ async def _session(connection: SmallWebRTCConnection, session_id: str, options: 
             webrtc_connection=connection,
             params=TransportParams(audio_in_enabled=True, audio_out_enabled=True),
         )
-        await run_pipeline(transport, options=options, session_id=session_id, cfg=CFG)
+        await run_pipeline(transport, options=options, session_id=session_id, cfg=CFG, health=health)
     except Exception:
         logger.exception(f"[{session_id}] session failed")
     finally:
@@ -125,6 +135,32 @@ async def status():
 @app.get("/api/config")
 async def config():
     return {"voices": VOICES, "voice_info": VOICE_INFO, "default_voice": CFG.voice, "llm_model": CFG.llm_model, "tts_engine": CFG.tts_engine}
+
+
+class ScenarioRequest(BaseModel):
+    scenario: str
+    elapsed_min: float = 0
+
+
+@app.get("/api/health")
+async def health_snapshot():
+    if not health:
+        raise HTTPException(status_code=404, detail="mission core disabled (CHOANA_HEALTH=0)")
+    return health.snapshot()
+
+
+@app.post("/api/health/scenario")
+async def health_scenario(req: ScenarioRequest):
+    """Simulation control for demos and tests. It changes which synthetic data is generated;
+    it cannot edit, delete, or acknowledge anything in the record."""
+    if not health:
+        raise HTTPException(status_code=404, detail="mission core disabled (CHOANA_HEALTH=0)")
+    if not 0 <= req.elapsed_min <= 120:
+        raise HTTPException(status_code=422, detail="elapsed_min must be 0 to 120")
+    try:
+        return health.set_scenario(req.scenario, req.elapsed_min)
+    except KeyError as e:
+        raise HTTPException(status_code=422, detail=str(e).strip('"')) from None
 
 
 if WEB_DIR.is_dir():

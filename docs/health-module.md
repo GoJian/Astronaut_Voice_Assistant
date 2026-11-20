@@ -1,6 +1,6 @@
 # Mission core, Milestone 1: the simulated crew-health module
 
-*Status: built 2026-11-20. Text-first. Not yet connected to the voice layer (Milestone 2).*
+*Status: built 2026-11-20 (Milestone 1). Connected to the voice layer and the web panel in Milestone 2, the same day; see the end of this page.*
 
 > **Simulated data and fictional reference ranges.** This module does not diagnose, does not give medical advice, and must not be used to make decisions about anyone's health. Its reference ranges are rough, generic values chosen for a research prototype and have not been reviewed by a clinician.
 
@@ -78,3 +78,10 @@ cmo> audit
 - **Operator identity** is currently whoever starts the session. Milestone 2 adds speaker verification before a voice "yes" can confirm anything.
 - **The reference ranges need review by a clinician** before anything beyond simulation. Diagnosis or treatment recommendations would make this medical-device software, which is out of scope.
 - **A real sensor** (wearable or pulse oximeter) would plug in at `HealthCore.ingest`, read-only, with the source recorded.
+
+## Milestone 2: voice and panel
+
+- **Voice:** the conversation LLM calls the tools above through `choana.voice.core_bridge`. Readouts are spoken verbatim, after an earcon, and shown as VERIFIED in the transcript. The model's own text passes the output guard. Intake answers must come from the crew member's own words: one per turn, the severity said by them, and a yes/no to the read-back said by them.
+- **Panel:** the web UI's crew-health column polls `GET /api/health`. It shows each vital with its status chip (normal, high, low, stale, no data, sensor fault), its age and its reference range, plus escalations (raised or acknowledged), logged symptoms, and any intake in progress. A simulation control switches scenarios (`POST /api/health/scenario`).
+- **Shared state:** the gateway holds one `HealthRuntime`, so every voice session and the panel see the same data. It is in memory by default (`CHOANA_HEALTH_DB` for a file); `CHOANA_HEALTH=0` restores the Milestone 0 behaviour.
+- **Scripted checks:** `scripts/health_dialog.py` runs a typed conversation against the live gateway and prints MODEL, VERIFIED and GUARD lines, then the core's record. `scripts/webrtc_smoke.py` checks that a readout is spoken verbatim and that the model added no values (14 checks).

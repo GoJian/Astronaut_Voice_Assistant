@@ -23,14 +23,12 @@ readings due since the last call.
 from __future__ import annotations
 
 import argparse
-import functools
-import threading
 
 from mcp.server.mcpserver import MCPServer
 
 from choana.core.health import HealthCore
-from choana.core.intake import IntakeError
 from choana.core.simulator import SCENARIOS, Simulator
+from choana.core.tools import HealthTools
 
 INSTRUCTIONS = (
     "Choana mission core, crew-health module (simulated data, fictional reference ranges). "
@@ -41,91 +39,47 @@ INSTRUCTIONS = (
 
 
 def build_server(core: HealthCore, operator: str, sim: Simulator | None = None) -> MCPServer:
-    if operator not in core.crew:
-        raise ValueError(f"unknown operator {operator!r}")
-    server = MCPServer(name="choana-core-health", instructions=INSTRUCTIONS, version="0.1")
+    tools = HealthTools(core, operator, sim)
+    server = MCPServer(name="choana-core-health", instructions=INSTRUCTIONS, version="0.2")
+    d = tools.specs  # descriptions come from the shared specs (choana.core.tools)
 
-    lock = threading.Lock()  # tools run in worker threads; the core is used one call at a time
-
-    def sync() -> None:
-        if sim is not None:
-            sim.run_until(core.clock.now())
-
-    def guarded(fn):
-        """Serialize calls, and return refusals as structured errors rather than exceptions."""
-
-        @functools.wraps(fn)
-        def wrapper(*args, **kwargs):
-            with lock:
-                try:
-                    return fn(*args, **kwargs)
-                except IntakeError as e:
-                    return {"kind": "error", "code": e.code, "message": str(e)}
-                except PermissionError as e:
-                    return {"kind": "error", "code": "forbidden", "message": str(e)}
-                except (KeyError, ValueError) as e:
-                    return {"kind": "error", "code": "invalid_argument", "message": str(e).strip('"')}
-
-        return wrapper
-
-    def intake_call(fn, *args) -> dict:
-        return fn(*args).to_dict()
-
-    @server.tool(description="All current vitals for the crew member, with freshness and range status.")
-    @guarded
+    # Explicit signatures so MCP derives each input schema; every body delegates to HealthTools,
+    # which holds the lock and turns refusals into {"kind": "error", ...}.
+    @server.tool(description=d["get_vitals"].description)
     def get_vitals() -> dict:
-        sync()
-        return {"readouts": [r.to_dict() for r in core.vitals(operator, operator)]}
+        return tools.call("get_vitals")
 
-    @server.tool(description=f"One vital. kind is one of: {', '.join(core.profile.vitals)}.")
-    @guarded
+    @server.tool(description=d["get_vital"].description + f" kind: {', '.join(core.profile.vitals)}.")
     def get_vital(kind: str) -> dict:
-        sync()
-        return core.vital(kind, operator, operator).to_dict()
+        return tools.call("get_vital", {"kind": kind})
 
-    @server.tool(description="How one vital has changed over the last `minutes` (default 30).")
-    @guarded
+    @server.tool(description=d["get_trend"].description)
     def get_trend(kind: str, minutes: float = 30) -> dict:
-        sync()
-        return core.trend(kind, minutes, operator, operator).to_dict()
+        return tools.call("get_trend", {"kind": kind, "minutes": minutes})
 
-    @server.tool(description="Begin a guided symptom intake. Returns the first question as a hint.")
-    @guarded
+    @server.tool(description=d["start_symptom_intake"].description)
     def start_symptom_intake() -> dict:
-        return intake_call(core.start_intake, operator)
+        return tools.call("start_symptom_intake")
 
-    @server.tool(
-        description=(
-            "Answer the current intake step with the crew member's own words for that step: a symptom "
-            "category, an onset option, a severity number, notes, or yes/no to the read-back. Only "
-            "pass 'yes' when the crew member has said yes to the exact read-back."
-        )
-    )
-    @guarded
+    @server.tool(description=d["answer_symptom_intake"].description)
     def answer_symptom_intake(answer: str) -> dict:
-        return intake_call(core.answer_intake, operator, answer)
+        return tools.call("answer_symptom_intake", {"answer": answer})
 
-    @server.tool(description="Cancel the symptom intake in progress. Nothing is logged.")
-    @guarded
+    @server.tool(description=d["cancel_symptom_intake"].description)
     def cancel_symptom_intake() -> dict:
-        return intake_call(core.cancel_intake, operator)
+        return tools.call("cancel_symptom_intake")
 
-    @server.tool(description="Symptoms on record for the crew member.")
-    @guarded
+    @server.tool(description=d["list_symptoms"].description)
     def list_symptoms() -> dict:
-        return {"readouts": [r.to_dict() for r in core.symptoms(operator, operator)]}
+        return tools.call("list_symptoms")
 
-    @server.tool(description="Escalations to the crew medical officer and their status.")
-    @guarded
+    @server.tool(description=d["list_escalations"].description)
     def list_escalations() -> dict:
-        sync()
-        return {"readouts": [r.to_dict() for r in core.escalations(operator, operator)]}
+        return tools.call("list_escalations")
 
-    @server.tool(description="A handoff summary for the crew medical officer. Not a diagnosis.")
-    @guarded
+    @server.tool(description=d["draft_health_summary"].description)
     def draft_health_summary() -> dict:
-        sync()
-        return core.summary(operator, operator).to_dict()
+        return tools.call("draft_health_summary")
 
     return server
 

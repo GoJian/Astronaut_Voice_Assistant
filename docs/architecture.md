@@ -62,6 +62,14 @@ Following Sesame's "search while speaking", L1 acknowledges immediately ("checki
 
 *Decided 2026-11-20.* Milestone 1 builds L0 around simulated crew health rather than a procedure checklist. Health exercises the same mechanisms (values with freshness, verified readouts, deterministic escalation, confirmation by the owner), and it makes the sharpest case for separating talking from knowing. The core records, reads back, flags and summarizes for a human clinician; nothing in the system diagnoses or recommends treatment. The procedure checklist becomes the second domain. Details: [health-module.md](health-module.md).
 
+## How Milestone 2 enforces the two channels
+
+*Built 2026-11-20* (`src/choana/voice/core_bridge.py`).
+- **Readouts:** the LLM calls the core's tools (`choana.core.tools`, the same surface as the MCP server). Each verified readout is sent to the client as `choana-readout` and spoken verbatim as a `TTSSpeakFrame`, after a two-tone earcon. The LLM gets back only provenance IDs, never the text with the numbers. A readout that answers the question ends the turn without running the LLM again.
+- **Output guard:** while the core is connected, every piece of model text passes a guard before TTS (`text_aggregation.py`). A sentence stating a health value is replaced; readouts never pass through the guard.
+- **Intake answers:** the bridge accepts one intake answer per user turn. A severity must appear in the crew member's own last words, and so must a yes/no to the read-back. This holds even if the model tries to fill the intake in by itself, which it did in the first test (lab notebook F19).
+- **Escalations:** open escalations are announced when a session starts and whenever a new one is raised.
+
 ## Safety properties carried over from the baseline
 
 - A repeat, a pause, an interruption, or an unrelated speaker saying "done" never counts as a step confirmation. Only an L0 transition does, and it requires the confirming speaker to be the operator who owns the procedure (speaker verification is planned for Milestone 2).

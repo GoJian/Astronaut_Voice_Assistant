@@ -15,8 +15,9 @@ Read [README.md](README.md), [docs/architecture.md](docs/architecture.md), and t
 - **The voice loop works end to end across two Sparks.** The LLM runs on `jspark1`; streaming ASR and TTS run on `jspark2`, reached over the direct link at `10.10.12.2`. Median server-side voice-to-voice latency is 650 ms (p90 746 ms). `evals/m0_smoke.yaml` passes 4/4, and `scripts/webrtc_smoke.py` passes 10/10.
 - **TTS streams frame by frame** (`speech_server/magpie_stream.py`), with ~130 ms to first audio. Its key parameter, 24 frames of decoder left context, was measured; see the lab notebook.
 - **The Choana gateway (`python -m choana.server`) serves the web UI and WebRTC sessions.** The client contract is in `docs/interface.md`. STOP is a client message handled by the pipeline, not the LLM.
-- **Milestone 1 is built: the mission core's first domain is simulated crew health** (`src/choana/core/`, design in `docs/health-module.md`). It covers vitals with freshness and fault handling, the symptom intake, escalations, verified readouts with provenance, the audit log, a deterministic simulator, a text UI and MCP tools. 39 regression tests pin its safety properties. It is **not yet connected to the voice layer**; until Milestone 2 the system prompt still tells the model it has no verified data.
+- **Milestones 1 and 2 are built.** The mission core's first domain is simulated crew health (`src/choana/core/`, `docs/health-module.md`). The voice layer calls its tools through `src/choana/voice/core_bridge.py`: readouts are spoken verbatim with an earcon and shown as VERIFIED, an output guard blocks health values in model text, intake answers must come from the crew member's own words, and open escalations are announced. The web UI has a crew-health panel. 104 tests pass; `webrtc_smoke.py` passes 14/14.
 - Health scope: simulated data and fictional ranges only. The core records, reads back, flags and summarizes for a human clinician. Nothing diagnoses or recommends treatment, and no model-facing tool can acknowledge, edit or delete.
+- **The user tests the live gateway in their browser.** Check `GET /api/status` for active sessions before restarting the gateway, and say so when a restart is needed.
 - First live browser sessions happened on 2026-11-20 and found F13–F16 (see the lab notebook): no audio, duplicate transcript lines, mismatched voice names, and 3 s turn ends on hesitant speech. All are fixed.
 
 ## Environment
@@ -32,11 +33,12 @@ Read [README.md](README.md), [docs/architecture.md](docs/architecture.md), and t
 
 ## Where to pick up
 
-1. **Milestone 2: connect the voice layer to L0.** Register the MCP tools with the Pipecat LLM service. Route `verified_utterance` text to TTS verbatim, bypassing the LLM's own text, and send it to clients as `choana-readout` with the VERIFIED style. Add an audible earcon for readouts. Add an output guard that blocks digits-plus-unit in LLM speech while the profile is active. Bind the operator to the session, and require a stronger check (speaker verification later) before a voice "yes" confirms an intake.
-2. A crew-health panel in the web UI: live vitals, status chips, escalations.
-3. Turn-taking: vocative-only turns (F11), an immediate end of turn when push-to-talk is released, and tuning `CHOANA_TURN_STOP_SECS` (F16) with hesitant-speech scenarios.
-4. Move the eval judge to a different model on jspark3 (F9).
-5. Open questions in `docs/health-module.md`: encryption at rest and retention; whether a long dropout of a critical sensor should escalate; clinician review of the ranges.
-6. The second L0 domain: a versioned fictional procedure checklist.
+1. **Live sessions with Milestone 2.** Look for intake answers that are refused wrongly, guard false positives (`choana-guard`), and whether the earcon is noticed. Test red-flag symptoms by voice (chest pain): the escalation should be immediate.
+2. **Latency with tools (F21):** the first LLM token now arrives at ~550 ms, not ~375 ms. Measure whether vLLM's tool parser holds back tokens, and try streaming the tool decision or a cheaper path for turns with no tools.
+3. **Acknowledging from the UI:** the crew medical officer can acknowledge only in the text UI (`python -m choana.core`), which has its own in-memory core. A shared store, or a CMO view with a real role check, is needed before the panel can acknowledge.
+4. Turn-taking: vocative-only turns (F11), an immediate end of turn when push-to-talk is released, and tuning `CHOANA_TURN_STOP_SECS` (F16).
+5. Move the eval judge to jspark3 (F9), and add spoken health scenarios to `evals/`.
+6. Open questions in `docs/health-module.md`: encryption at rest and retention; escalating long sensor dropouts; clinician review of the ranges; speaker verification before a voice "yes" counts.
+7. The second L0 domain: a versioned fictional procedure checklist.
 
 Update this file and the lab notebook as work proceeds: record what ran, the commands used, observed results, and the next unfinished step.

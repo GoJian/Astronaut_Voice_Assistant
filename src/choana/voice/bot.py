@@ -11,21 +11,23 @@ Client protocol (RTVI over the WebRTC data channel; see docs/interface.md):
   client -> bot  client-message "set-voice" {"voice": str}
   bot -> client  server-message {"type": "choana-session", ...} once on client-ready
   bot -> client  server-message {"type": "choana-latency", ...} after each turn
+  bot -> client  server-message {"type": "choana-readout", ...} each verified readout (Milestone 2)
+  bot -> client  server-message {"type": "choana-guard", ...} when model text was blocked
 Configuration: see choana.config.
 """
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from dataclasses import dataclass
 
 from loguru import logger
-
 from pipecat.audio.turn.smart_turn.base_smart_turn import SmartTurnParams
 from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.evals.transport import EvalTransportParams
-from pipecat.frames.frames import LLMRunFrame
+from pipecat.frames.frames import LLMRunFrame, TTSSpeakFrame
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker, ProcessorUnusablePolicy
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -44,10 +46,13 @@ from pipecat.utils.text.markdown_text_filter import MarkdownTextFilter
 from pipecat.workers.runner import WorkerRunner
 
 from choana.config import VOICES, Config
+from choana.core.runtime import HealthRuntime
+from choana.voice.core_bridge import CoreBridge
 from choana.voice.latency import TurnLatencyObserver
 from choana.voice.magpie_tts import MagpieTTSService
 from choana.voice.nemotron_stt import NemotronSTTService
-from choana.voice.prompts import CONVERSATION_SYSTEM_PROMPT, GREETING_INSTRUCTION
+from choana.voice.prompts import CONVERSATION_SYSTEM_PROMPT, GREETING_INSTRUCTION, HEALTH_SYSTEM_PROMPT
+from choana.voice.text_aggregation import GUARD_REPLACEMENT, health_value_claim
 
 transport_params = {
     "webrtc": lambda: TransportParams(audio_in_enabled=True, audio_out_enabled=True),
@@ -92,8 +97,14 @@ async def run_pipeline(
     handle_sigint: bool = False,
     idle_timeout_secs: float | None = None,
     cfg: Config | None = None,
+    health: HealthRuntime | None = None,
 ) -> None:
+    """Run one voice session. With `health` (or CHOANA_HEALTH=1 and none given), the LLM gets
+    the crew-health tools and verified readouts are spoken verbatim (core_bridge.py)."""
     cfg = cfg or Config()
+    if health is None and cfg.health:
+        health = HealthRuntime(cfg.health_scenario, db=cfg.health_db)
+        health.start()
     options = options or SessionOptions()
     session_id = session_id or uuid.uuid4().hex[:8]
     voice = options.voice or cfg.voice
@@ -104,7 +115,7 @@ async def run_pipeline(
         api_key="not-needed",
         settings=OpenAILLMService.Settings(
             model=cfg.llm_model,
-            system_instruction=CONVERSATION_SYSTEM_PROMPT,
+            system_instruction=HEALTH_SYSTEM_PROMPT if health else CONVERSATION_SYSTEM_PROMPT,
             temperature=0.6,
             # Spoken replies are short; a cap bounds the worst case (a ~35 s list in eval run 2).
             max_tokens=cfg.max_tokens,
@@ -114,7 +125,39 @@ async def run_pipeline(
     )
     tts = make_tts(cfg, voice)
 
-    context = LLMContext()
+    worker: PipelineWorker | None = None
+
+    async def send_to_client(data: dict) -> None:
+        if worker is not None:
+            await worker.queue_frames([RTVIServerMessageFrame(data=data)])
+
+    bridge: CoreBridge | None = None
+    if health:
+
+        async def speak_verified(text: str) -> None:
+            if isinstance(tts, MagpieTTSService):
+                tts.mark_verified(text)
+            # Through the pipeline from the top: queued behind anything the LLM is saying, spoken
+            # verbatim, never seen by the output guard (TTSSpeakFrame skips the text aggregator).
+            await worker.queue_frames([TTSSpeakFrame(text=text, append_to_context=False, text_type="verified")])
+
+        bridge = CoreBridge(health.tools(), speak_verified, send_to_client, session_id)
+        bridge.register(llm)
+
+        if isinstance(tts, MagpieTTSService):
+            def guard(text: str) -> str | None:
+                claim = health_value_claim(text)
+                if claim is None:
+                    return None
+                logger.warning(f"[{session_id}] output guard blocked model text {text!r} (matched {claim!r})")
+                asyncio.get_running_loop().create_task(
+                    send_to_client({"type": "choana-guard", "blocked": text, "matched": claim, "replacement": GUARD_REPLACEMENT})
+                )
+                return GUARD_REPLACEMENT
+
+            tts.set_output_guard(guard)
+
+    context = LLMContext(tools=bridge.function_schemas()) if bridge else LLMContext()
     user_aggregator, assistant_aggregator = LLMContextAggregatorPair(
         context,
         user_params=LLMUserAggregatorParams(
@@ -137,11 +180,6 @@ async def run_pipeline(
         [transport.input(), stt, user_aggregator, llm, tts, transport.output(), assistant_aggregator]
     )
 
-    worker: PipelineWorker | None = None
-
-    async def send_to_client(data: dict) -> None:
-        if worker is not None:
-            await worker.queue_frames([RTVIServerMessageFrame(data=data)])
 
     async def on_turn(row: dict) -> None:
         await send_to_client({"type": "choana-latency", **row})
@@ -166,6 +204,7 @@ async def run_pipeline(
                 "voice": voice,
                 "voices": VOICES,
                 "llm_model": cfg.llm_model,
+                "health": bool(health),
             }
         )
 
@@ -194,7 +233,12 @@ async def run_pipeline(
         logger.info(f"[{session_id}] client disconnected")
         await runner.cancel()
 
-    await runner.run()
+    watcher = asyncio.create_task(bridge.watch_escalations()) if bridge else None
+    try:
+        await runner.run()
+    finally:
+        if watcher:
+            watcher.cancel()
 
 
 # --- Pipecat dev runner entry point (used by the eval harness) ----------------------
