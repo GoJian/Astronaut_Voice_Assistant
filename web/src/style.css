@@ -79,7 +79,7 @@ kbd {
   flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 20px;
   padding: 20px 24px; max-width: 1280px; width: 100%; margin: 0 auto;
 }
-@media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+@media (max-width: 900px) { .layout { grid-template-columns: minmax(0, 1fr); } }
 
 .conversation {
   display: flex; flex-direction: column; min-height: 0; height: calc(100vh - 110px);
@@ -115,7 +115,7 @@ kbd {
 }
 
 /* ---- side panels ---------------------------------------------------------------- */
-.side { display: flex; flex-direction: column; gap: 14px; }
+.side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; }
 .panel h2 { margin: 0 0 10px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
 .controls { display: flex; flex-direction: column; gap: 10px; }
@@ -166,5 +166,5 @@ button.ptt-held { background: var(--accent); color: var(--accent-ink); }
 .sw-endpoint { background: var(--c-endpoint); } .sw-llm { background: var(--c-llm); } .sw-tts { background: var(--c-tts); }
 
 .settings label { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 13px; margin-bottom: 8px; color: var(--muted); }
-.settings select { flex: 0 1 190px; padding: 6px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel-2); color: var(--text); }
+.settings select { flex: 0 1 190px; min-width: 0; max-width: 65%; text-overflow: ellipsis; overflow: hidden; padding: 6px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel-2); color: var(--text); }
 .legend-panel p { font-size: 12px; color: var(--muted); margin: 6px 0; line-height: 1.5; }

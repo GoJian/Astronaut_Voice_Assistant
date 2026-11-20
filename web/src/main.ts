@@ -315,9 +315,9 @@ function stop() {
 async function refreshDevices() {
   if (!client) return;
   const mics = await client.getAllMics();
-  micSelect.innerHTML = '<option value="">Default</option>' + mics.map((m) => `<option value="${m.deviceId}">${m.label || "Microphone"}</option>`).join("");
+  micSelect.innerHTML = '<option value="">Default</option>' + mics.map((m) => `<option value="${m.deviceId}" title="${m.label}">${m.label || "Microphone"}</option>`).join("");
   const speakers = await client.getAllSpeakers();
-  speakerSelect.innerHTML = '<option value="">Default</option>' + speakers.map((s) => `<option value="${s.deviceId}">${s.label || "Speaker"}</option>`).join("");
+  speakerSelect.innerHTML = '<option value="">Default</option>' + speakers.map((s) => `<option value="${s.deviceId}" title="${s.label}">${s.label || "Speaker"}</option>`).join("");
 }
 
 // ---------------------------------------------------------------------------------
@@ -396,6 +396,11 @@ voiceSelect.addEventListener("change", () => {
   if (client && connected) client.sendClientMessage("set-voice", { voice: voiceSelect.value });
 });
 micSelect.addEventListener("change", () => client?.updateMic(micSelect.value));
+// Long device names are truncated in the box; show the full name on hover.
+for (const sel of [micSelect, speakerSelect]) {
+  sel.addEventListener("change", () => (sel.title = sel.selectedOptions[0]?.textContent ?? ""));
+}
+
 speakerSelect.addEventListener("change", () => {
   client?.updateSpeaker(speakerSelect.value);
   const el = botAudio as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> };
