@@ -475,13 +475,14 @@ document.addEventListener("keydown", resumeAudio);
 // core's own (formatted at the profile's precision); nothing here comes from the model.
 type VitalRow = { kind: string; label: string; unit: string; value: string | null; age_s: number | null; max_age_s: number; normal: [string, string]; status: string };
 type HealthSnapshot = {
+  // scenario.stage: beginning | developing | full, or "<n> min in"
   crew: string;
   profile: string;
   vitals: VitalRow[];
   escalations: { id: number; reason: string; status: string; age_s: number; ack_by: string | null }[];
   symptoms: { label: string; onset: string; severity: number; red_flag: boolean; age_s: number }[];
   intake: { active: boolean; step: string | null };
-  scenario: { name: string; description: string };
+  scenario: { name: string; stage: string; description: string };
   scenarios: Record<string, string>;
 };
 
@@ -492,7 +493,8 @@ const symptomsEl = $<HTMLUListElement>("symptoms");
 const crewEl = $<HTMLParagraphElement>("health-crew");
 const intakeEl = $<HTMLParagraphElement>("intake-status");
 const scenarioSelect = $<HTMLSelectElement>("scenario-select");
-const scenarioElapsed = $<HTMLSelectElement>("scenario-elapsed");
+const scenarioStage = $<HTMLSelectElement>("scenario-stage");
+let scenarioDirty = false; // the user picked a scenario that is not applied yet: don't overwrite it
 const scenarioDesc = $<HTMLParagraphElement>("scenario-desc");
 const scenarioApply = $<HTMLButtonElement>("scenario-apply");
 
@@ -511,7 +513,7 @@ function esc(t: string): string {
 }
 
 function renderHealth(h: HealthSnapshot) {
-  crewEl.textContent = `${h.crew} · profile ${h.profile} · scenario ${h.scenario.name}`;
+  crewEl.textContent = `${h.crew} · profile ${h.profile} · scenario ${h.scenario.name.replace("_", " ")}, ${h.scenario.stage === "full" ? "fully developed" : h.scenario.stage}`;
   vitalsEl.innerHTML = h.vitals
     .map((v) => {
       const value = v.value == null ? "–" : esc(v.value);
@@ -545,7 +547,7 @@ function renderHealth(h: HealthSnapshot) {
   if (!scenarioSelect.options.length) {
     scenarioSelect.innerHTML = Object.keys(h.scenarios).map((n) => `<option value="${n}">${n.replace("_", " ")}</option>`).join("");
   }
-  if (document.activeElement !== scenarioSelect) scenarioSelect.value = h.scenario.name;
+  if (!scenarioDirty) scenarioSelect.value = h.scenario.name;
   scenarioDesc.textContent = h.scenarios[scenarioSelect.value] ?? "";
 }
 
@@ -558,17 +560,21 @@ async function pollHealth() {
   }
 }
 
-scenarioSelect.addEventListener("change", () => pollHealth());
+scenarioSelect.addEventListener("change", () => {
+  scenarioDirty = true;
+  pollHealth();
+});
 scenarioApply.addEventListener("click", async () => {
   scenarioApply.disabled = true;
   try {
     const r = await fetch("/api/health/scenario", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ scenario: scenarioSelect.value, elapsed_min: Number(scenarioElapsed.value) }),
+      body: JSON.stringify({ scenario: scenarioSelect.value, stage: scenarioStage.value }),
     });
     const d = await r.json();
-    system(r.ok ? `Simulation: ${d.scenario}. ${d.description}` : `Simulation not changed: ${d.detail}`);
+    if (r.ok) scenarioDirty = false;
+    system(r.ok ? `Simulation: ${d.scenario.replace("_", " ")}, ${d.stage === "full" ? "fully developed" : d.stage}. ${d.description}` : `Simulation not changed: ${d.detail}`);
     await pollHealth();
   } finally {
     scenarioApply.disabled = false;

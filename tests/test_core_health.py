@@ -478,3 +478,25 @@ def test_switching_scenario_jumps_without_rewriting_history():
     rows = rt.core.store.readings_since("CM-1", "spo2", 0)
     assert len(rows) == before + 1  # one new reading now, no second history
     assert rt.core.status("spo2") == "low" and float(rows[-1].value) < 90
+
+
+@pytest.mark.parametrize(
+    ("scenario", "kind", "status"),
+    [("fever", "temp_c", "high"), ("hypoxia", "spo2", "low"), ("nominal", "spo2", "normal")],
+)
+def test_fully_developed_stage_changes_the_data_at_once(scenario, kind, status):
+    from choana.core.runtime import HealthRuntime
+
+    rt = HealthRuntime("nominal", elapsed_min=10)
+    out = rt.set_scenario(scenario, stage="full")
+    assert out["stage"] == "full"
+    assert rt.core.status(kind) == status
+    assert rt.snapshot()["scenario"] == {"name": scenario, "stage": "full", "description": out["description"]}
+
+
+def test_hypoxia_fully_developed_escalates():
+    from choana.core.runtime import HealthRuntime
+
+    rt = HealthRuntime("nominal", elapsed_min=10)
+    rt.set_scenario("hypoxia", stage="full")
+    assert [e.cause_key for e in rt.core.store.escalations("CM-1")] == ["spo2"]

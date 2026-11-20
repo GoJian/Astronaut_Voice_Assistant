@@ -8,7 +8,8 @@ Routes:
   GET   /api/status       health and round-trip time of the LLM, ASR and TTS services
   GET   /api/config       voices and defaults, for building client settings UIs
   GET   /api/health       crew-health snapshot for the panel (simulated data)
-  POST  /api/health/scenario  {"scenario": str, "elapsed_min": float}: switch the simulation
+  POST  /api/health/scenario  {"scenario": str, "stage": "beginning"|"developing"|"full"} (or
+                        "elapsed_min": float): switch the simulation
 
 Media and conversation events then flow over WebRTC (audio + RTVI data channel);
 see docs/interface.md for the message contract.
@@ -139,6 +140,7 @@ async def config():
 
 class ScenarioRequest(BaseModel):
     scenario: str
+    stage: str | None = None  # beginning | developing | full
     elapsed_min: float = 0
 
 
@@ -158,7 +160,7 @@ async def health_scenario(req: ScenarioRequest):
     if not 0 <= req.elapsed_min <= 120:
         raise HTTPException(status_code=422, detail="elapsed_min must be 0 to 120")
     try:
-        return health.set_scenario(req.scenario, req.elapsed_min)
+        return health.set_scenario(req.scenario, req.elapsed_min, stage=req.stage)
     except KeyError as e:
         raise HTTPException(status_code=422, detail=str(e).strip('"')) from None
 

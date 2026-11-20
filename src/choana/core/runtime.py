@@ -27,9 +27,13 @@ class HealthRuntime:
         self.set_scenario(scenario, elapsed_min)
         self._task: asyncio.Task | None = None
 
-    def set_scenario(self, scenario: str, elapsed_min: float = 0) -> dict:
+    def set_scenario(self, scenario: str, elapsed_min: float | None = None, stage: str | None = None) -> dict:
+        """Switch scenario, starting at `stage` (beginning | developing | full) or `elapsed_min`."""
         if scenario not in SCENARIOS:
             raise KeyError(f"unknown scenario {scenario!r}; known: {', '.join(SCENARIOS)}")
+        if stage is not None:
+            elapsed_min = SCENARIOS[scenario].stage_minutes(stage)
+        elapsed_min = float(elapsed_min or 0)
         with self.lock:
             now = self.core.clock.now()
             if self.core.store.latest(self.operator, "heart_rate") is None:
@@ -41,8 +45,9 @@ class HealthRuntime:
                 self.sim = Simulator(self.core, scenario, start=now, crew_id=self.operator, offset_min=elapsed_min)
             self.sim.run_until(now)
             self.scenario = scenario
-            self.core.store.audit(now, "operator-ui", "scenario_set", scenario=scenario, elapsed_min=elapsed_min)
-        return {"scenario": scenario, "description": SCENARIOS[scenario].description}
+            self.stage = stage or f"{elapsed_min:g} min in"
+            self.core.store.audit(now, "operator-ui", "scenario_set", scenario=scenario, elapsed_min=elapsed_min, stage=stage)
+        return {"scenario": scenario, "stage": self.stage, "description": SCENARIOS[scenario].description}
 
     def tools(self) -> HealthTools:
         """Tools bound to the crew member, sharing this runtime's lock and simulator."""
@@ -52,7 +57,7 @@ class HealthRuntime:
         with self.lock:
             self.sim.run_until(self.core.clock.now())
             snap = self.core.snapshot(self.operator)
-        snap["scenario"] = {"name": self.scenario, "description": SCENARIOS[self.scenario].description}
+        snap["scenario"] = {"name": self.scenario, "stage": self.stage, "description": SCENARIOS[self.scenario].description}
         snap["scenarios"] = {n: s.description for n, s in SCENARIOS.items()}
         return snap
 

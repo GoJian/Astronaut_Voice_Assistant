@@ -33,6 +33,17 @@ class Scenario:
     name: str
     description: str
     sensors: dict[str, Sensor] = field(default_factory=dict)
+    full_min: float = 0.0  # minutes in at which the scenario is fully developed
+
+    def stage_minutes(self, stage: str) -> float:
+        """Minutes into the scenario for a stage: beginning, developing, or full."""
+        fractions = {"beginning": 0.0, "developing": 0.5, "full": 1.0}
+        if stage not in fractions:
+            raise KeyError(f"unknown stage {stage!r}; known: {', '.join(fractions)}")
+        return fractions[stage] * self.full_min
+
+
+STAGES = ("beginning", "developing", "full")
 
 
 def _const(v: float) -> Curve:
@@ -68,6 +79,7 @@ SCENARIOS: dict[str, Scenario] = {
                 heart_rate=Sensor(lambda m: 68 + 12 * (_fever_temp(m) - 36.8), 2.0, 10),
                 resp_rate=Sensor(lambda m: 14 + 2 * (_fever_temp(m) - 36.8), 0.6, 30),
             ),
+            full_min=55,  # 39.0 °C
         ),
         Scenario(
             "hypoxia",
@@ -77,16 +89,19 @@ SCENARIOS: dict[str, Scenario] = {
                 heart_rate=Sensor(lambda m: 68 + 0.8 * min(30.0, m), 2.0, 10),
                 resp_rate=Sensor(lambda m: 14 + 0.25 * min(30.0, m), 0.6, 30),
             ),
+            full_min=30,  # 86 %
         ),
         Scenario(
             "sensor_dropout",
             "Nominal vitals, but the blood-oxygen sensor stops reporting after 5 minutes.",
             _nominal_sensors(spo2=Sensor(_const(98), 0.4, 10, dropout_after_min=5)),
+            full_min=6,  # sensor silent
         ),
         Scenario(
             "sensor_fault",
-            "Nominal vitals, but after 2 minutes every 6th heart-rate reading is an implausible 0.",
+            "Nominal vitals, but after 2 minutes the heart-rate sensor intermittently reports an implausible 0.",
             _nominal_sensors(heart_rate=Sensor(_const(68), 2.0, 10, fault_every=6, fault_after_min=2, fault_value=0)),
+            full_min=3,  # faults under way
         ),
     ]
 }
@@ -130,7 +145,7 @@ class Simulator:
             if sensor.dropout_after_min is not None and minutes >= sensor.dropout_after_min:
                 continue
             self._count[kind] += 1
-            if sensor.fault_every and minutes >= sensor.fault_after_min and self._count[kind] % sensor.fault_every == 0:
+            if sensor.fault_every and minutes >= sensor.fault_after_min and (self._count[kind] - 1) % sensor.fault_every == 0:
                 value = sensor.fault_value
             else:
                 value = sensor.curve(minutes) + self.rng.gauss(0, sensor.noise)
