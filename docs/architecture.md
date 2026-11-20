@@ -58,6 +58,10 @@ L0 exposes its capabilities as an MCP server. The voice layer, the text UI, L2, 
 
 Following Sesame's "search while speaking", L1 acknowledges immediately ("checking cabin pressure…") while L0 or L2 works, then speaks the verified readout when it arrives. A stale or missing value is said explicitly ("no reading in the last two minutes"); an old value is never presented as current.
 
+## First L0 domain: simulated crew health
+
+*Decided 2026-11-20.* Milestone 1 builds L0 around simulated crew health rather than a procedure checklist. Health exercises the same mechanisms (values with freshness, verified readouts, deterministic escalation, confirmation by the owner), and it makes the sharpest case for separating talking from knowing. The core records, reads back, flags and summarizes for a human clinician; nothing in the system diagnoses or recommends treatment. The procedure checklist becomes the second domain. Details: [health-module.md](health-module.md).
+
 ## Safety properties carried over from the baseline
 
 - A repeat, a pause, an interruption, or an unrelated speaker saying "done" never counts as a step confirmation. Only an L0 transition does, and it requires the confirming speaker to be the operator who owns the procedure (speaker verification is planned for Milestone 2).

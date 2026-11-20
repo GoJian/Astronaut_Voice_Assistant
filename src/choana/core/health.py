@@ -1,0 +1,293 @@
+"""The crew-health module of the mission core (L0). Deterministic: no machine learning.
+
+It owns the vitals, their freshness and range status, symptom entries, escalations, and
+every operational sentence about them (verified readouts). Clients (the text UI now, the
+voice layer through MCP in Milestone 2) call it; none of them can write a value, a status,
+or a confirmation except through these methods.
+
+Authority:
+  crew member   reads their own record, logs symptoms through the intake
+  cmo           (simulated crew medical officer) also acknowledges escalations
+  sensor/sim    ingests readings
+Nobody can edit or delete a stored reading or symptom.
+"""
+
+from __future__ import annotations
+
+import uuid
+
+from choana.core import readouts as R
+from choana.core.clock import SystemClock
+from choana.core.intake import Intake, IntakeError, next_step, parse_answer
+from choana.core.profile import Profile, VitalSpec, load_profile
+from choana.core.readouts import Hint, VerifiedUtterance
+from choana.core.store import Reading, Store
+
+FUTURE_TOLERANCE_S = 5.0  # a reading stamped further in the future than this is rejected
+CMO = "cmo"
+
+
+class HealthCore:
+    def __init__(
+        self,
+        store: Store | None = None,
+        profile: Profile | None = None,
+        clock=None,
+        crew: dict[str, str] | None = None,
+    ):
+        self.store = store or Store()
+        self.profile = profile or load_profile()
+        self.clock = clock or SystemClock()
+        # Fictional crew roster: id -> display name.
+        self.crew = crew or {"CM-1": "Crew member 1 (fictional)"}
+        self._intakes: dict[str, Intake] = {}
+
+    # ---- helpers --------------------------------------------------------------------
+    def _spec(self, kind: str) -> VitalSpec:
+        try:
+            return self.profile.vitals[kind]
+        except KeyError:
+            raise KeyError(f"unknown vital {kind!r}; known: {', '.join(self.profile.vitals)}") from None
+
+    def _check_crew(self, crew_id: str) -> None:
+        if crew_id not in self.crew:
+            raise PermissionError(f"unknown crew member {crew_id!r}")
+
+    def _emit(self, rendered: R.Rendered, actor: str) -> VerifiedUtterance:
+        template_id, text, values = rendered
+        now = self.clock.now()
+        ro = VerifiedUtterance(
+            provenance_id="ro-" + uuid.uuid4().hex[:12],
+            template_id=template_id,
+            text=text,
+            values=values,
+            profile_ref=self.profile.ref,
+            ts=now,
+        )
+        self.store.add_readout(ro.provenance_id, now, template_id, ro.profile_ref, text, values)
+        self.store.audit(now, actor, "readout", provenance_id=ro.provenance_id, template_id=template_id)
+        return ro
+
+    # ---- ingest ---------------------------------------------------------------------
+    def ingest(self, kind: str, value: float, ts: float | None = None, crew_id: str = "CM-1", source: str = "sim") -> dict:
+        """Store one reading. Implausible values are kept (flagged) but never reported as values."""
+        spec = self._spec(kind)
+        self._check_crew(crew_id)
+        now = self.clock.now()
+        ts = now if ts is None else float(ts)
+        if ts > now + FUTURE_TOLERANCE_S:
+            self.store.audit(now, source, "reading_rejected", kind=kind, reason="future timestamp", reading_ts=ts)
+            raise ValueError(f"reading timestamp {ts} is in the future (now {now})")
+        # Stored at the profile's display precision, so the value that is spoken is exactly
+        # the value the range and critical checks used (89.6 is never spoken as "90, below 90").
+        value = round(float(value), spec.decimals)
+        lo, hi = spec.plausible
+        quality = "valid" if lo <= value <= hi else "implausible"
+        rid = self.store.add_reading(ts, crew_id, kind, value, source, quality)
+        result = {"reading_id": rid, "quality": quality, "escalation_id": None}
+        if quality == "valid":
+            result["escalation_id"] = self._check_critical(spec, crew_id, value, ts)
+        return result
+
+    def _check_critical(self, spec: VitalSpec, crew_id: str, value: float, ts: float) -> int | None:
+        clo, chi = spec.critical
+        if clo <= value <= chi:
+            return None
+        # One escalation per episode: raise again only after a reading back inside the limits.
+        last = [e for e in self.store.escalations(crew_id) if e.cause == "vital" and e.cause_key == spec.kind]
+        if last:
+            back_inside = any(
+                clo <= r.value <= chi for r in self.store.readings_since(crew_id, spec.kind, last[-1].ts)
+            )
+            if last[-1].status == "raised" or not back_inside:
+                return None
+        side = "above" if value > chi else "below"
+        reason = (
+            f"{spec.label} {spec.fmt(value)} {spec.spoken_unit}, {side} the critical limit of "
+            f"{spec.fmt(chi if value > chi else clo)}"
+        )
+        esc_id = self.store.add_escalation(ts, crew_id, "vital", spec.kind, reason)
+        self.store.audit(self.clock.now(), "core", "escalation_raised", escalation_id=esc_id, cause="vital", kind=spec.kind)
+        return esc_id
+
+    # ---- vitals ---------------------------------------------------------------------
+    def vital(self, kind: str, crew_id: str = "CM-1", actor: str = "CM-1") -> VerifiedUtterance:
+        spec = self._spec(kind)
+        self._check_crew(crew_id)
+        now = self.clock.now()
+        valid = self.store.latest(crew_id, kind, "valid")
+        newest = self.store.latest(crew_id, kind)
+        if valid is None:
+            rendered = R.vital_missing(spec)
+        elif now - valid.ts > spec.max_age_s:
+            rendered = R.vital_stale(spec, valid.value, now - valid.ts)
+        else:
+            rendered = R.vital_current(spec, valid.value, now - valid.ts)
+        if newest is not None and newest.quality == "implausible" and (valid is None or newest.ts > valid.ts):
+            prefix, pv = R.vital_fault_prefix(spec, now - newest.ts)
+            tid, text, values = rendered
+            rendered = (tid + "+fault", f"{prefix} {text}", {**values, **pv})
+        return self._emit(rendered, actor)
+
+    def vitals(self, crew_id: str = "CM-1", actor: str = "CM-1") -> list[VerifiedUtterance]:
+        return [self.vital(kind, crew_id, actor) for kind in self.profile.vitals]
+
+    def status(self, kind: str, crew_id: str = "CM-1") -> str:
+        """Machine-readable status: current | stale | missing | fault, plus range for current."""
+        spec = self._spec(kind)
+        now = self.clock.now()
+        valid = self.store.latest(crew_id, kind, "valid")
+        newest = self.store.latest(crew_id, kind)
+        if newest is not None and newest.quality == "implausible" and (valid is None or newest.ts > valid.ts):
+            return "fault"
+        if valid is None:
+            return "missing"
+        if now - valid.ts > spec.max_age_s:
+            return "stale"
+        lo, hi = spec.normal
+        return "high" if valid.value > hi else "low" if valid.value < lo else "normal"
+
+    def trend(self, kind: str, minutes: float = 30, crew_id: str = "CM-1", actor: str = "CM-1") -> VerifiedUtterance:
+        spec = self._spec(kind)
+        now = self.clock.now()
+        window = float(minutes) * 60
+        rows: list[Reading] = self.store.readings_since(crew_id, kind, now - window)
+        latest_age = now - rows[-1].ts if rows else None
+        return self._emit(R.vital_trend(spec, window, [r.value for r in rows], latest_age), actor)
+
+    # ---- symptoms: intake -----------------------------------------------------------
+    def _prompt(self, step: str) -> Hint:
+        p = self.profile
+        if step == "category":
+            return Hint("category", "What's the symptom?", [s.label for s in p.symptoms.values()])
+        if step == "onset":
+            return Hint("onset", "When did it start?", list(p.onset.values()))
+        if step == "severity":
+            return Hint("severity", f"How bad is it, from {p.severity_min} to {p.severity_max}?")
+        if step == "notes":
+            return Hint("notes", "Anything else to note? Say none to skip.")
+        return Hint(step, "")
+
+    def start_intake(self, operator: str) -> Hint:
+        self._check_crew(operator)
+        current = self._intakes.get(operator)
+        if current and not current.finished:
+            raise IntakeError("intake_active", f"an intake is already at step {current.step!r}")
+        self._intakes[operator] = Intake(owner=operator, started_ts=self.clock.now())
+        self.store.audit(self.clock.now(), operator, "intake_started")
+        return self._prompt("category")
+
+    def intake_status(self, operator: str) -> dict:
+        it = self._intakes.get(operator)
+        return {"active": bool(it and not it.finished), "step": it.step if it else None}
+
+    def answer_intake(self, operator: str, value: str, crew_id: str | None = None) -> Hint:
+        """Answer the current step. `operator` is who is speaking; only the intake's owner may answer."""
+        crew_id = crew_id or operator
+        it = self._intakes.get(crew_id)
+        now = self.clock.now()
+        if it is None or it.finished:
+            raise IntakeError("no_intake", "no symptom intake in progress")
+        if operator != it.owner:
+            self.store.audit(now, operator, "intake_rejected", reason="not owner", owner=it.owner, step=it.step)
+            raise IntakeError("not_owner", f"only {it.owner} can answer this intake")
+        try:
+            parsed = parse_answer(self.profile, it.step, value)
+        except IntakeError as e:
+            self.store.audit(now, operator, "intake_rejected", reason=str(e), step=it.step)
+            raise
+        step = it.step
+        self.store.audit(now, operator, "intake_answer", step=step, value=parsed)
+        readouts: list[VerifiedUtterance] = []
+
+        if step == "confirm":
+            if not parsed:
+                it.step = "cancelled"
+                self.store.audit(now, operator, "intake_cancelled", at="confirm")
+                return Hint("cancelled", "Not logged. Start again whenever you like.", done=True)
+            a = it.answers
+            spec = self.profile.symptoms[a["category"]]
+            sid = self.store.add_symptom(
+                now, it.owner, a["category"], a["onset"], a["severity"], a["notes"], operator, spec.red_flag
+            )
+            it.step = "logged"
+            self.store.audit(now, operator, "symptom_logged", symptom_id=sid)
+            ro = self._emit(
+                R.symptom_logged(spec.label, self.profile.onset[a["onset"]], a["severity"], self.profile.severity_max),
+                "core",
+            )
+            return Hint("logged", "", readouts=[ro], done=True)
+
+        it.answers[step] = parsed
+        if step == "category" and self.profile.symptoms[parsed].red_flag:
+            # Red flags escalate now, not at the end of the intake.
+            spec = self.profile.symptoms[parsed]
+            esc_id = self.store.add_escalation(now, it.owner, "symptom", parsed, f"{spec.label} reported")
+            self.store.audit(now, "core", "escalation_raised", escalation_id=esc_id, cause="symptom", category=parsed)
+            readouts.append(self._emit(R.escalation_raised(esc_id, f"{spec.label} reported", "raised"), "core"))
+
+        it.step = next_step(step)
+        if it.step == "confirm":
+            a = it.answers
+            spec = self.profile.symptoms[a["category"]]
+            readouts.append(
+                self._emit(
+                    R.symptom_confirm(
+                        spec.label, self.profile.onset[a["onset"]], a["severity"], self.profile.severity_max, a["notes"]
+                    ),
+                    "core",
+                )
+            )
+            return Hint("confirm", "Ask the crew member to confirm: yes or no.", ["yes", "no"], readouts)
+        hint = self._prompt(it.step)
+        return Hint(hint.step, hint.prompt, hint.options, readouts)
+
+    def cancel_intake(self, operator: str) -> Hint:
+        it = self._intakes.get(operator)
+        if it is None or it.finished:
+            raise IntakeError("no_intake", "no symptom intake in progress")
+        it.step = "cancelled"
+        self.store.audit(self.clock.now(), operator, "intake_cancelled")
+        return Hint("cancelled", "Not logged.", done=True)
+
+    def symptoms(self, crew_id: str = "CM-1", actor: str = "CM-1") -> list[VerifiedUtterance]:
+        out = []
+        for s in self.store.symptoms(crew_id):
+            spec = self.profile.symptoms[s.category]
+            _, text, values = R.symptom_logged(spec.label, self.profile.onset[s.onset], s.severity, self.profile.severity_max)
+            age = R.spoken_age(self.clock.now() - s.ts)
+            out.append(self._emit(("symptom.entry", f"{text[:-1]}, logged {age}.", {**values, "logged": age}), actor))
+        return out
+
+    # ---- escalations ----------------------------------------------------------------
+    def escalations(self, crew_id: str | None = None, actor: str = "CM-1", open_only: bool = False) -> list[VerifiedUtterance]:
+        rows = self.store.escalations(crew_id, "raised" if open_only else None)
+        return [self._emit(R.escalation_raised(e.id, e.reason, e.status), actor) for e in rows]
+
+    def acknowledge(self, esc_id: int, actor: str, role: str) -> VerifiedUtterance:
+        now = self.clock.now()
+        if role != CMO:
+            self.store.audit(now, actor, "ack_rejected", escalation_id=esc_id, role=role)
+            raise PermissionError("only the crew medical officer can acknowledge an escalation")
+        match = [e for e in self.store.escalations() if e.id == esc_id]
+        if not match:
+            raise KeyError(f"no escalation {esc_id}")
+        self.store.acknowledge_escalation(esc_id, actor, now)
+        self.store.audit(now, actor, "escalation_acknowledged", escalation_id=esc_id)
+        return self._emit(R.escalation_raised(esc_id, match[0].reason, "acknowledged"), actor)
+
+    # ---- summary --------------------------------------------------------------------
+    def summary(self, crew_id: str = "CM-1", actor: str = "CM-1") -> VerifiedUtterance:
+        """A handoff summary for the crew medical officer, assembled from readouts. Not a diagnosis."""
+        vitals = self.vitals(crew_id, actor)
+        symptoms = self.symptoms(crew_id, actor)
+        escs = self.escalations(crew_id, actor)
+        parts = [r.text for r in vitals]
+        parts += [r.text for r in symptoms] or ["No symptoms logged."]
+        parts += [r.text for r in escs] or ["No escalations."]
+        name = self.crew[crew_id]
+        text = f"Health summary for {name}. " + " ".join(parts) + f" {self.profile.disclaimer}"
+        values: dict[str, str] = {"crew": name}
+        for r in [*vitals, *symptoms, *escs]:
+            values.update({f"{r.provenance_id}.{k}": v for k, v in r.values.items()})
+        return self._emit(("summary.handoff", text, values), actor)

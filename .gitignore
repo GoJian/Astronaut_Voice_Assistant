@@ -7,3 +7,4 @@ logs/
 !tests/fixtures/*.wav
 .pytest_cache/
 .ruff_cache/
+*.sqlite

@@ -1,0 +1,129 @@
+"""Synthetic crew vitals. Deterministic for a given seed. Fictional data only.
+
+Each scenario gives, per vital, a baseline curve over elapsed minutes, noise, and a sensor
+interval. Scenarios also model sensor problems (dropout, implausible spikes) so the core's
+handling of stale and faulty data can be exercised.
+
+    sim = Simulator(core, "fever", start=clock.now())
+    sim.run_until(clock.now())   # emits every reading due up to that time
+"""
+
+from __future__ import annotations
+
+import random
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+Curve = Callable[[float], float]  # elapsed minutes -> value
+
+
+@dataclass(frozen=True)
+class Sensor:
+    curve: Curve
+    noise: float
+    interval_s: float
+    dropout_after_min: float | None = None  # stops reporting after this many minutes
+    fault_every: int | None = None  # every Nth reading is an implausible spike...
+    fault_after_min: float = 0.0  # ...starting this many minutes in
+    fault_value: float = 0.0
+
+
+@dataclass(frozen=True)
+class Scenario:
+    name: str
+    description: str
+    sensors: dict[str, Sensor] = field(default_factory=dict)
+
+
+def _const(v: float) -> Curve:
+    return lambda _m: v
+
+
+def _nominal_sensors(**overrides: Sensor) -> dict[str, Sensor]:
+    base = {
+        "heart_rate": Sensor(_const(68), 2.0, 10),
+        "spo2": Sensor(_const(98), 0.4, 10),
+        "resp_rate": Sensor(_const(14), 0.6, 30),
+        "temp_c": Sensor(_const(36.8), 0.05, 60),
+        "bp_sys": Sensor(_const(118), 3.0, 600),
+        "bp_dia": Sensor(_const(76), 2.0, 600),
+    }
+    base.update(overrides)
+    return base
+
+
+def _fever_temp(m: float) -> float:
+    return 36.8 + min(2.2, 0.04 * m)  # +0.04 °C a minute, levelling at 39.0 °C
+
+
+SCENARIOS: dict[str, Scenario] = {
+    s.name: s
+    for s in [
+        Scenario("nominal", "All vitals steady inside the reference ranges.", _nominal_sensors()),
+        Scenario(
+            "fever",
+            "Temperature climbs about 0.04 °C a minute to 39.0 °C; heart rate follows.",
+            _nominal_sensors(
+                temp_c=Sensor(_fever_temp, 0.05, 60),
+                heart_rate=Sensor(lambda m: 68 + 12 * (_fever_temp(m) - 36.8), 2.0, 10),
+                resp_rate=Sensor(lambda m: 14 + 2 * (_fever_temp(m) - 36.8), 0.6, 30),
+            ),
+        ),
+        Scenario(
+            "hypoxia",
+            "Blood oxygen falls about 0.4 points a minute to 86%; heart and breathing rates rise.",
+            _nominal_sensors(
+                spo2=Sensor(lambda m: max(86.0, 98 - 0.4 * m), 0.3, 10),
+                heart_rate=Sensor(lambda m: 68 + 0.8 * min(30.0, m), 2.0, 10),
+                resp_rate=Sensor(lambda m: 14 + 0.25 * min(30.0, m), 0.6, 30),
+            ),
+        ),
+        Scenario(
+            "sensor_dropout",
+            "Nominal vitals, but the blood-oxygen sensor stops reporting after 5 minutes.",
+            _nominal_sensors(spo2=Sensor(_const(98), 0.4, 10, dropout_after_min=5)),
+        ),
+        Scenario(
+            "sensor_fault",
+            "Nominal vitals, but after 2 minutes every 6th heart-rate reading is an implausible 0.",
+            _nominal_sensors(heart_rate=Sensor(_const(68), 2.0, 10, fault_every=6, fault_after_min=2, fault_value=0)),
+        ),
+    ]
+}
+
+
+class Simulator:
+    def __init__(self, core, scenario: str = "nominal", start: float | None = None, seed: int = 7, crew_id: str = "CM-1"):
+        if scenario not in SCENARIOS:
+            raise KeyError(f"unknown scenario {scenario!r}; known: {', '.join(SCENARIOS)}")
+        self.core = core
+        self.scenario = SCENARIOS[scenario]
+        self.start = core.clock.now() if start is None else start
+        self.rng = random.Random(seed)
+        self.crew_id = crew_id
+        self._next = {kind: self.start for kind in self.scenario.sensors}
+        self._count = {kind: 0 for kind in self.scenario.sensors}
+        self.emitted = 0
+
+    def run_until(self, t: float) -> int:
+        """Emit, in time order, every reading due at or before t. Returns how many were emitted."""
+        n = 0
+        while True:
+            kind = min(self._next, key=self._next.get)
+            ts = self._next[kind]
+            if ts > t:
+                break
+            sensor = self.scenario.sensors[kind]
+            self._next[kind] = ts + sensor.interval_s
+            minutes = (ts - self.start) / 60
+            if sensor.dropout_after_min is not None and minutes >= sensor.dropout_after_min:
+                continue
+            self._count[kind] += 1
+            if sensor.fault_every and minutes >= sensor.fault_after_min and self._count[kind] % sensor.fault_every == 0:
+                value = sensor.fault_value
+            else:
+                value = sensor.curve(minutes) + self.rng.gauss(0, sensor.noise)
+            self.core.ingest(kind, round(value, 2), ts=ts, crew_id=self.crew_id, source=f"sim:{self.scenario.name}")
+            n += 1
+        self.emitted += n
+        return n

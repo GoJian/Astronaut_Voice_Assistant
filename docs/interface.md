@@ -47,7 +47,7 @@ Clients send `ping…` strings about once a second as keepalive, and JSON messag
 | `choana-latency` | `turn, user_text, vad_stop_ms, stt_final_ms, turn_end_ms, llm_first_ms, tts_first_ms, bot_speaking_ms, interrupted_before_reply` | after each turn, when the bot starts speaking. Times are ms after the estimated end of the user's speech, measured on the server. |
 | `choana-voice` | `voice` | after `set-voice` |
 
-Reserved for Milestone 2: `choana-readout`, a **verified readout** from the mission core, with `{provenance_id, template_id, text, values}`. Clients must render it differently from model speech. The web UI already shows a `MODEL` badge on everything the LLM says, and has a `VERIFIED` style ready.
+Reserved for Milestone 2: `choana-readout`, a **verified readout** from the mission core. Its payload is the core's `VerifiedUtterance` as the MCP tools return it: `{provenance_id, template_id, text, values, profile_ref, ts}` (see [health-module.md](health-module.md)). Clients must render it differently from model speech. The web UI already shows a `MODEL` badge on everything the LLM says, and has a `VERIFIED` style ready.
 
 ## Input modes
 

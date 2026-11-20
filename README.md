@@ -32,8 +32,8 @@ See [docs/architecture.md](docs/architecture.md) for the design and [docs/resear
 | # | Milestone | Status |
 |---|---|---|
 | 0 | Local voice loop with per-turn latency measurement, a web UI, and a documented client interface | **working in automated tests** (median 650 ms end of speech → reply); first live browser session pending |
-| 1 | Mission core: one fictional procedure, simulated telemetry, text UI, tests | planned |
-| 2 | Connect L1 to L0: tool calls and verified readouts | planned |
+| 1 | Mission core, first domain: simulated crew health (vitals with freshness, symptom intake, escalations, verified readouts), text UI, MCP tools, tests | **built**, text-first ([docs/health-module.md](docs/health-module.md)) |
+| 2 | Connect L1 to L0: tool calls and verified readouts (then a fictional procedure checklist as the second domain) | planned |
 | 3 | Deliberation layer and a simulated ground link with delay | planned |
 | 4 | Research lane: full-duplex speech models and CSM fine-tuning | planned |
 | 5 | Evaluation suite: interruptions, overlapping talk, noise, adversarial barge-in | planned |
@@ -73,11 +73,21 @@ ssh -L 7860:localhost:7860 jspark1.echo-tint.ts.net
 open http://localhost:7860
 ```
 
+### Mission core (no GPU, network or model needed)
+
+```bash
+python -m choana.core --scenario hypoxia --warmup 25m   # text UI on simulated crew vitals; type help
+python -m choana.core.mcp_server --scenario fever        # the same core as MCP tools (stdio)
+```
+
+Simulated data and fictional reference ranges: not a diagnosis and not medical advice. See [docs/health-module.md](docs/health-module.md).
+
 Checks: `pytest -q` (unit), `scripts/webrtc_smoke.py --wav <question.wav>` (the full client contract over WebRTC), and `scripts/bot.sh start eval && pipecat eval run evals/m0_smoke.yaml -v` (spoken scenarios). Per-turn latency is appended to `logs/latency.jsonl` and shown live in the UI; see [docs/lab-notebook.md](docs/lab-notebook.md) for results and [docs/interface.md](docs/interface.md) for the client contract.
 
 ## Repository layout
 
 ```
+src/choana/core/    L0 mission core: crew-health module, simulator, text UI, MCP server
 src/choana/voice/   L1 conversation layer (Pipecat pipeline, STT/TTS clients, latency observer)
 src/choana/server/  Choana gateway: web UI, WebRTC signaling, service status
 web/                web client (TypeScript, Vite, Pipecat client SDK)

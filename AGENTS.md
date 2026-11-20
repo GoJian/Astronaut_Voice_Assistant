@@ -10,13 +10,14 @@ Read [README.md](README.md), [docs/architecture.md](docs/architecture.md), and t
 - Full-duplex speech models stay out of the procedure path, and only call L0 through its tools. Do not expand agent privileges or send real messages without explicit authorization.
 - Keep confirmed facts, design recommendations, and open choices distinct. Never present the work as flight-ready, certified, or NASA-endorsed.
 
-## Current state (2026-11-19, evening)
+## Current state (2026-11-20)
 
 - **The voice loop works end to end across two Sparks.** The LLM runs on `jspark1`; streaming ASR and TTS run on `jspark2`, reached over the direct link at `10.10.12.2`. Median server-side voice-to-voice latency is 650 ms (p90 746 ms). `evals/m0_smoke.yaml` passes 4/4, and `scripts/webrtc_smoke.py` passes 10/10.
 - **TTS streams frame by frame** (`speech_server/magpie_stream.py`), with ~130 ms to first audio. Its key parameter, 24 frames of decoder left context, was measured; see the lab notebook.
 - **The Choana gateway (`python -m choana.server`) serves the web UI and WebRTC sessions.** The client contract is in `docs/interface.md`. STOP is a client message handled by the pipeline, not the LLM.
-- There is no mission core yet; the system prompt tells the model it has no verified data.
-- **Not yet done:** a live human session in a browser (the UI measures latency at the browser side).
+- **Milestone 1 is built: the mission core's first domain is simulated crew health** (`src/choana/core/`, design in `docs/health-module.md`). It covers vitals with freshness and fault handling, the symptom intake, escalations, verified readouts with provenance, the audit log, a deterministic simulator, a text UI and MCP tools. 39 regression tests pin its safety properties. It is **not yet connected to the voice layer**; until Milestone 2 the system prompt still tells the model it has no verified data.
+- Health scope: simulated data and fictional ranges only. The core records, reads back, flags and summarizes for a human clinician. Nothing diagnoses or recommends treatment, and no model-facing tool can acknowledge, edit or delete.
+- First live browser sessions happened on 2026-11-20 and found F13–F16 (see the lab notebook): no audio, duplicate transcript lines, mismatched voice names, and 3 s turn ends on hesitant speech. All are fixed.
 
 ## Environment
 
@@ -26,13 +27,16 @@ Read [README.md](README.md), [docs/architecture.md](docs/architecture.md), and t
 - Gateway and bot: `scripts/bot.sh start [gateway|eval|webrtc] | stop | status | logs` on jspark1. `eval` and `gateway` both use port 7860, so run one at a time. Don't use `pkill -f choana...` over SSH; it kills your own command.
 - Web UI: Node.js exists only on the Mac. Run `scripts/build_web.sh jspark1.echo-tint.ts.net` to build and sync `web/dist`.
 - Live use: `ssh -L 7860:localhost:7860 jspark1.echo-tint.ts.net`, then open http://localhost:7860.
+- Mission core: `python -m choana.core [--scenario hypoxia --warmup 25m]` (text UI), `python -m choana.core.mcp_server [--scenario fever]` (MCP, stdio). Neither needs a GPU, a network or a model.
 - Tests on jspark1: `.venv/bin/python -m pytest -q`; `scripts/webrtc_smoke.py --wav tests/fixtures/question_mars.wav` (gateway running); eval: `scripts/bot.sh start eval && .venv/bin/pipecat eval run evals/m0_smoke.yaml -v`.
 
 ## Where to pick up
 
-1. A live browser session; record browser-side latency next to the server's in the lab notebook.
-2. Turn-taking: vocative-only turns (F11), an immediate end of turn when push-to-talk is released, and tuning `CHOANA_TURN_STOP_SECS` (F16) with hesitant-speech scenarios.
-3. Move the eval judge to a different model on jspark3 (F9).
-4. Milestone 1: the mission core (L0), text-first. One versioned fictional procedure, a state machine, synthetic telemetry with freshness, regression tests for stale data and unauthorized transitions, an MCP tool surface, and `choana-readout` messages (reserved in `docs/interface.md`).
+1. **Milestone 2: connect the voice layer to L0.** Register the MCP tools with the Pipecat LLM service. Route `verified_utterance` text to TTS verbatim, bypassing the LLM's own text, and send it to clients as `choana-readout` with the VERIFIED style. Add an audible earcon for readouts. Add an output guard that blocks digits-plus-unit in LLM speech while the profile is active. Bind the operator to the session, and require a stronger check (speaker verification later) before a voice "yes" confirms an intake.
+2. A crew-health panel in the web UI: live vitals, status chips, escalations.
+3. Turn-taking: vocative-only turns (F11), an immediate end of turn when push-to-talk is released, and tuning `CHOANA_TURN_STOP_SECS` (F16) with hesitant-speech scenarios.
+4. Move the eval judge to a different model on jspark3 (F9).
+5. Open questions in `docs/health-module.md`: encryption at rest and retention; whether a long dropout of a critical sensor should escalate; clinician review of the ranges.
+6. The second L0 domain: a versioned fictional procedure checklist.
 
 Update this file and the lab notebook as work proceeds: record what ran, the commands used, observed results, and the next unfinished step.

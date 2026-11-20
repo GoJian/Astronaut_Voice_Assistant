@@ -131,3 +131,26 @@ About 380 ms of the current 650 ms comes before the first LLM token: the 200 ms 
 - **F14. Every bot sentence was shown twice.** RTVI 2.3 sends each sentence as a `bot-output` with `spoken_status: "new"` when it is generated, then again with `"completed"` once it has been spoken, both with the same `segment_id`. The UI appended both. It now renders each `segment_id` once, dimmed until it is spoken, and after an interruption crosses out the sentences that were never spoken. The transcript therefore shows what the listener actually heard, not just what the model generated. `webrtc_smoke.py --show-output` prints the raw messages.
 - **F15. Voice names did not match the voices.** `tts_server.py` mapped names to speaker indices using the order in NeMo's voice-agent example (John 0, Sofia 1, Aria 2, Jason 3, Leo 4). The checkpoint's own `speakers.json`, inside the `.nemo` file, is alphabetical: Aria 0, Jason 1, John 2, Leo 3, Sofia 4. So the default "aria" was playing John's voice. The server now reads the map from the checkpoint at startup and logs it; the built-in fallback was corrected. Measured median F0 (pYIN, two sentences each, `scripts/voice_pitch.py`): Aria 184/174 Hz, Sofia 203/188, Leo 211/184, Jason 112/114, John 113/115. **Leo is a higher-pitched voice despite its name.** The UI and `/api/config` (`voice_info`) now show each voice's measured pitch instead of leaving the listener to guess from the name.
 - **F16. In live speech, hesitant turns waited 3 s for the end of turn.** In the first live session most turns came in at 527–697 ms server V2V (similar to the scripted runs). Three turns took 3.55–3.78 s. All three ended in hesitation ("Um, I'm thinking. About uh, some deep th…"). Every stage after the end of turn was normal (about 450 ms). Smart Turn v3 judged these turns incomplete, so the turn ended only after Pipecat's `stop_secs` fallback of 3 s of silence (`End of Turn complete due to stop_secs. Silence in ms: 3000` in the log). The fallback is now `CHOANA_TURN_STOP_SECS`, default 1.5 s. A synthetic trailing-off turn ("So I was thinking about the, um") now ends at 1700 ms (`turn_end_ms`) instead of about 3200 ms. **Trade-off, to evaluate:** a speaker who pauses longer than 1.5 s mid-thought now gets a reply early (barge-in still lets them continue). The scripted evals never exercised this path; hesitant speech belongs in the eval set (Milestone 5).
+
+## 2026-11-20: Milestone 1, the crew-health mission core
+
+**Decision.** The first L0 domain is simulated crew health, not the procedure checklist (architecture.md, "First L0 domain"). It was prompted by a live session: asked about stomach trouble and offered health data, the model declined three times, correctly given its prompt, at length and repeating itself. The capability belongs in L0, with the model only conversing about it.
+
+**Built** (`src/choana/core/`, `docs/health-module.md`):
+- the versioned fictional profile `crew-health@0.1` (plausible ⊇ critical ⊇ normal ranges, plus max age)
+- the SQLite store and audit log, and verified readouts with provenance IDs
+- the symptom-intake state machine, and escalations
+- the deterministic simulator, in five scenarios
+- the text UI and an MCP server (MCP SDK 2.3, `MCPServer`)
+
+**Ran:**
+- `pytest -q`: 63 passed, 39 of them new for the core.
+- `ruff check`: clean.
+- The text UI, scripted, covering the fever and hypoxia scenarios, a symptom intake, an acknowledgement refused as crew and accepted as the CMO, and the summary.
+- The MCP server over a real stdio client: 9 tools; `get_vital` returned a readout from real-time simulated data.
+
+**Findings:**
+- **F17. Rounding made a readout contradict itself.** The first scripted run printed "blood oxygen saturation 90 percent, below the critical limit of 90": the raw value was 89.6, formatted to 0 decimals, but compared unrounded. The same bug produced "respiratory rate 20 … above the reference range of 12 to 20". Readings are now stored at the profile's display precision, so the spoken value is the value that was checked. Two regression tests cover this. It is a small instance of the project's whole thesis: the number you hear must be the number the system reasoned about.
+- **F18. MCP SDK 2.x renamed FastMCP to `MCPServer`.** Sync tools run in worker threads, so the server serializes calls to the core with a lock. It returns refusals as `{"kind": "error", code}` rather than exceptions, since an exception surfaces to the client as an opaque `UnexpectedToolError`.
+
+**Next:** Milestone 2, wiring L1 to these tools and speaking readouts verbatim (AGENTS.md, "Where to pick up").
