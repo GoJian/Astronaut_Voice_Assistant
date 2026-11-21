@@ -41,7 +41,9 @@ def tool_specs(core: HealthCore) -> list[ToolSpec]:
         ),
         ToolSpec(
             "get_vital",
-            "One vital of the crew member, with freshness and range status.",
+            "The latest value of one vital of the crew member, with when it was measured and its "
+            "range status. Not for change over time: for rising, falling, going up or down, or "
+            "changed since earlier, call get_trend instead.",
             {"kind": {"type": "string", "enum": kinds, "description": "which vital"}},
             ("kind",),
         ),
@@ -56,7 +58,9 @@ def tool_specs(core: HealthCore) -> list[ToolSpec]:
         ),
         ToolSpec(
             "get_trend",
-            "How one vital has changed over a recent window.",
+            "Whether one vital is rising, falling or steady over a recent window, including its "
+            "latest value. Use it for any question about change (going up, dropping, getting "
+            "higher or lower, changed since earlier). It answers on its own: do not call get_vital first.",
             {
                 "kind": {"type": "string", "enum": kinds},
                 "minutes": {"type": "number", "description": "window length in minutes (default 30)"},
@@ -65,7 +69,8 @@ def tool_specs(core: HealthCore) -> list[ToolSpec]:
         ),
         ToolSpec(
             "start_symptom_intake",
-            "Begin logging a symptom the crew member reports. Returns the first question.",
+            "Begin logging the symptoms the crew member reported, once they asked for it or agreed. "
+            "Returns the first question.",
             {},
         ),
         ToolSpec(

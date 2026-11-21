@@ -173,6 +173,26 @@ def result_for_llm(result: dict) -> dict:
 # ---- pipeline glue ------------------------------------------------------------------------
 
 CREW_WORD_STEPS = ("onset", "severity", "notes", "confirm", "correct")
+
+# Words that show the crew member agreed to log a symptom, or asked for it (lab F34: after
+# tool-only turns the LLM started the intake on "My stomach is not feeling great.", and the
+# intake then took "Yes, please log it." as the onset).
+CONSENT_WORDS = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "alright", "please", "affirmative",
+                 "log", "record", "note", "track"}
+CONSENT_PHRASES = ("go ahead", "do it", "do that", "write it down", "write that down", "add it", "add that", "all right")
+NEEDS_CONSENT = (
+    "Nothing was started: the crew member described a symptom but has not asked to log it. "
+    "Offer to log it in one short sentence; call start_symptom_intake after they agree."
+)
+
+
+def crew_agreed_to_log(text: str | None) -> bool:
+    """Whether the crew member's own words agree to logging or ask for it. Unknown words
+    (no message seen, e.g. the text UI) do not block."""
+    if text is None:
+        return True
+    t = text.lower().replace("’", "'")
+    return bool(set(re.findall(r"[a-z']+", t)) & CONSENT_WORDS) or any(p in t for p in CONSENT_PHRASES)
 # An open intake is set aside after this many user turns AND this long without progress.
 # Turns alone were too fragile: hesitant speech arrives as several short turns (lab F33).
 INTAKE_IDLE_TURNS = 3
@@ -357,11 +377,21 @@ class CoreBridge:
                 logger.warning(f"[{self.session_id}] intake {step}={answer!r} refused: {reason} (crew said {self.last_user_text!r})")
                 core.store.audit(core.clock.now(), "llm", "intake_rejected", step=step, answer=answer, reason=reason)
                 return self._reask({"kind": "error", "code": "needs_crew_words", "message": reason}, step)
+        just_checked_yes = bool(self._checked_yes) and self.user_turns - self._check_turn <= 1
+        if (
+            name == "start_symptom_intake"
+            and not core.intake_status(op)["active"]
+            and not just_checked_yes  # a hedged yes to a check question ("kind of") counts
+            and not crew_agreed_to_log(self.last_user_text)
+        ):
+            logger.warning(f"[{self.session_id}] intake start refused: no agreement in {self.last_user_text!r}")
+            core.store.audit(core.clock.now(), "llm", "intake_start_refused", said=self.last_user_text)
+            return {"kind": "error", "code": "needs_consent", "message": NEEDS_CONSENT}
         if name == "start_symptom_intake":
             # The core finds the symptoms in the crew member's own words (all of them, lab
             # F32); the LLM's arguments are not used.
             cats = core.categories_in_words(" ".join(self.recent_user_text))
-            if not cats and self._checked_yes and self.user_turns - self._check_turn <= 1:
+            if not cats and just_checked_yes:
                 cats = [self._checked_yes]  # "Yes" to "Are you having trouble breathing?"
             args = {"_categories": cats}
         result = self.tools.call(name, args)

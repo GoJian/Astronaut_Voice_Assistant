@@ -652,3 +652,24 @@ def test_an_escalation_is_read_in_full_once_then_briefly_reminded():
     assert later.spoken == [
         "Still open with the crew medical officer, not yet acknowledged: low blood oxygen saturation and difficulty breathing."
     ]
+
+
+def test_intake_does_not_start_without_the_crew_members_agreement():
+    """Lab F34: after tool-only turns the LLM started the intake on a bare complaint."""
+    core, rec, bridge = make_bridge()
+    say(bridge, "My stomach is not feeling great.")
+    r = asyncio.run(bridge.call("start_symptom_intake", {}))
+    assert r["kind"] == "error" and r["code"] == "needs_consent" and run_llm_after(r) is True
+    assert core.intake_status("CM-1")["active"] is False and not rec.spoken
+    say(bridge, "My stomach is not feeling great.", "Yes, please log it.")
+    r = asyncio.run(bridge.call("start_symptom_intake", {}))
+    assert r["step"] == "onset" and rec.spoken[-1].startswith("Logging stomach upset")
+
+
+def test_consent_words():
+    from choana.voice.core_bridge import crew_agreed_to_log
+
+    for said in ["Yes, please log it.", "Please log a headache for me.", "Sure.", "Go ahead", "OK", "yeah do it", None]:
+        assert crew_agreed_to_log(said), said
+    for said in ["My stomach is not feeling great.", "I've got a headache and my eyes are itchy.", "Is my temperature going up?"]:
+        assert not crew_agreed_to_log(said), said
