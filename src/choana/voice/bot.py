@@ -9,6 +9,7 @@ Client protocol (RTVI over the WebRTC data channel; see docs/interface.md):
   client -> bot  send-text                  typed input, answered like speech
   client -> bot  client-message "stop"      interrupt the bot now (no LLM involved)
   client -> bot  client-message "set-voice" {"voice": str}
+  client -> bot  client-message "set-reasoning" {"reasoning": bool}   model reasoning on/off
   bot -> client  server-message {"type": "choana-session", ...} once on client-ready
   bot -> client  server-message {"type": "choana-latency", ...} after each turn
   bot -> client  server-message {"type": "choana-readout", ...} each verified readout (Milestone 2)
@@ -27,7 +28,7 @@ from pipecat.audio.turn.smart_turn.base_smart_turn import SmartTurnParams
 from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.evals.transport import EvalTransportParams
-from pipecat.frames.frames import LLMRunFrame, TTSSpeakFrame
+from pipecat.frames.frames import LLMRunFrame, LLMUpdateSettingsFrame, TTSSpeakFrame
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker, ProcessorUnusablePolicy
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -67,12 +68,27 @@ class SessionOptions:
 
     voice: str | None = None
     greet: bool = True
+    reasoning: bool = False  # model reasoning before replying: slower, see lab F34
 
     @classmethod
     def from_request(cls, data: dict | None) -> SessionOptions:
         data = data or {}
         voice = data.get("voice")
-        return cls(voice=voice if voice in VOICES else None, greet=bool(data.get("greet", True)))
+        return cls(
+            voice=voice if voice in VOICES else None,
+            greet=bool(data.get("greet", True)),
+            reasoning=data.get("reasoning") is True,
+        )
+
+
+def reasoning_settings(cfg: Config, on: bool) -> dict:
+    """LLM settings for reasoning on or off. Reasoning tokens count against max_tokens, so with
+    reasoning on the cap grows by CHOANA_REASONING_TOKENS (at 160 alone, 15 of 33 benchmark
+    replies would have been cut off before a word was said; lab F34)."""
+    return {
+        "max_tokens": cfg.max_tokens + (cfg.reasoning_tokens if on else 0),
+        "extra": {"extra_body": {"chat_template_kwargs": {"enable_thinking": on}}},
+    }
 
 
 def make_tts(cfg: Config, voice: str):
@@ -108,6 +124,7 @@ async def run_pipeline(
     options = options or SessionOptions()
     session_id = session_id or uuid.uuid4().hex[:8]
     voice = options.voice or cfg.voice
+    reasoning = options.reasoning
 
     stt = NemotronSTTService(url=cfg.asr_url)
     llm = OpenAILLMService(
@@ -118,9 +135,9 @@ async def run_pipeline(
             system_instruction=HEALTH_SYSTEM_PROMPT if health else CONVERSATION_SYSTEM_PROMPT,
             temperature=0.6,
             # Spoken replies are short; a cap bounds the worst case (a ~35 s list in eval run 2).
-            max_tokens=cfg.max_tokens,
-            # Reasoning off: the conversation layer must start speaking fast.
-            extra={"extra_body": {"chat_template_kwargs": {"enable_thinking": False}}},
+            # Reasoning is off by default: the conversation layer must start speaking fast
+            # (lab F34: first reply text or tool call ~430 ms off, ~1.5 s median on).
+            **reasoning_settings(cfg, reasoning),
         ),
     )
     tts = make_tts(cfg, voice)
@@ -194,11 +211,13 @@ async def run_pipeline(
     async def on_turn(row: dict) -> None:
         await send_to_client({"type": "choana-latency", **row})
 
+    latency = TurnLatencyObserver(f"{cfg.log_dir}/latency.jsonl", cfg.run_label or session_id, on_turn=on_turn)
+    latency.extra["reasoning"] = reasoning
     worker = PipelineWorker(
         pipeline,
         params=PipelineParams(enable_metrics=True, enable_usage_metrics=True),
         idle_timeout_secs=idle_timeout_secs,
-        observers=[TurnLatencyObserver(f"{cfg.log_dir}/latency.jsonl", cfg.run_label or session_id, on_turn=on_turn)],
+        observers=[latency],
         processor_unusable_policy=ProcessorUnusablePolicy.END,
     )
     runner = WorkerRunner(handle_sigint=handle_sigint)
@@ -214,12 +233,14 @@ async def run_pipeline(
                 "voice": voice,
                 "voices": VOICES,
                 "llm_model": cfg.llm_model,
+                "reasoning": reasoning,
                 "health": bool(health),
             }
         )
 
     @rtvi.event_handler("on_client_message")
     async def on_client_message(_rtvi, msg):
+        nonlocal reasoning
         if msg.type == "stop":
             logger.info(f"[{session_id}] STOP from client")
             await rtvi.broadcast_interruption()
@@ -228,12 +249,20 @@ async def run_pipeline(
             if new in VOICES and isinstance(tts, MagpieTTSService):
                 tts.set_voice_name(new)
                 await send_to_client({"type": "choana-voice", "voice": new})
+        elif msg.type == "set-reasoning":
+            reasoning = (msg.data or {}).get("reasoning") is True
+            await worker.queue_frames(
+                [LLMUpdateSettingsFrame(delta=OpenAILLMService.Settings(**reasoning_settings(cfg, reasoning)), service=llm)]
+            )
+            latency.extra["reasoning"] = reasoning
+            logger.info(f"[{session_id}] reasoning {'on' if reasoning else 'off'}")
+            await send_to_client({"type": "choana-reasoning", "reasoning": reasoning})
         else:
             logger.warning(f"[{session_id}] unknown client message {msg.type!r}")
 
     @transport.event_handler("on_client_connected")
     async def on_client_connected(_transport, _client):
-        logger.info(f"[{session_id}] client connected (voice {voice})")
+        logger.info(f"[{session_id}] client connected (voice {voice}, reasoning {'on' if reasoning else 'off'})")
         if options.greet:
             context.add_message({"role": "developer", "content": GREETING_INSTRUCTION})
             await worker.queue_frames([LLMRunFrame()])

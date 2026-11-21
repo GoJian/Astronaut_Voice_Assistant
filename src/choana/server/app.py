@@ -3,7 +3,7 @@
 Routes:
   GET   /                 the web UI (static files from web/dist)
   POST  /api/offer        WebRTC offer -> answer; starts a voice session
-                          body: {sdp, type, pc_id?, restart_pc?, requestData?: {voice?, greet?}}
+                          body: {sdp, type, pc_id?, restart_pc?, requestData?: {voice?, greet?, reasoning?}}
   PATCH /api/offer        trickle ICE candidates for an existing peer connection
   GET   /api/status       health and round-trip time of the LLM, ASR and TTS services
   GET   /api/config       voices and defaults, for building client settings UIs
@@ -75,7 +75,7 @@ app = FastAPI(title="Choana gateway", lifespan=lifespan)
 
 
 async def _session(connection: SmallWebRTCConnection, session_id: str, options: SessionOptions) -> None:
-    sessions[session_id] = {"pc_id": connection.pc_id, "started": time.time(), "voice": options.voice or CFG.voice}
+    sessions[session_id] = {"pc_id": connection.pc_id, "started": time.time(), "voice": options.voice or CFG.voice, "reasoning": options.reasoning}
     try:
         transport = SmallWebRTCTransport(
             webrtc_connection=connection,
@@ -138,7 +138,8 @@ async def status():
 
 @app.get("/api/config")
 async def config():
-    return {"voices": VOICES, "voice_info": VOICE_INFO, "default_voice": CFG.voice, "llm_model": CFG.llm_model, "tts_engine": CFG.tts_engine}
+    return {"voices": VOICES, "voice_info": VOICE_INFO, "default_voice": CFG.voice, "llm_model": CFG.llm_model, "tts_engine": CFG.tts_engine,
+            "default_reasoning": False}
 
 
 class ScenarioRequest(BaseModel):

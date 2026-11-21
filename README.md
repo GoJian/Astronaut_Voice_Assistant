@@ -45,7 +45,7 @@ See [docs/architecture.md](docs/architecture.md) for the design and [docs/resear
 | Orchestration | [Pipecat](https://github.com/pipecat-ai/pipecat) 1.16, SmallWebRTC transport | host venv |
 | Voice activity / end of turn | Silero VAD + Smart Turn v3 (Pipecat default) | host venv |
 | Speech recognition | `nvidia/nemotron-speech-streaming-en-0.6b`, cache-aware streaming (160 ms chunks) | `choana-asr` container |
-| Language model | `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4` on vLLM 0.27.1, DSpark speculative decoding, reasoning off | `choana-llm` container |
+| Language model | `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4` on vLLM 0.27.1, DSpark speculative decoding, reasoning off by default (switchable per session, lab F34) | `choana-llm` container |
 | Speech synthesis | `nvidia/magpie_tts_multilingual_357m`, frame-level streaming (~130 ms to first audio) | `choana-tts` container |
 
 ### Run it

@@ -13,7 +13,7 @@ Pipecat publishes RTVI client SDKs for the web (`@pipecat-ai/client-js` with `@p
 
 | Method | Path | Purpose |
 |---|---|---|
-| `POST` | `/api/offer` | WebRTC offer. Body `{sdp, type, pc_id?, restart_pc?, request_data?}` returns `{sdp, type, pc_id}`. A new `pc_id` starts a voice session. `request_data` may hold `{voice, greet}`. |
+| `POST` | `/api/offer` | WebRTC offer. Body `{sdp, type, pc_id?, restart_pc?, request_data?}` returns `{sdp, type, pc_id}`. A new `pc_id` starts a voice session. `request_data` may hold `{voice, greet, reasoning}`; `reasoning: true` turns model reasoning on (default off). |
 | `PATCH` | `/api/offer` | Trickle ICE: `{pc_id, candidates: [{candidate, sdp_mid, sdp_mline_index}]}` |
 | `GET` | `/api/status` | `{services: {llm, asr, tts: {ok, ms, url}}, sessions: {active, max}, llm_model}` |
 | `GET` | `/api/config` | `{voices, voice_info, default_voice, llm_model, tts_engine}`. `voice_info[name]` is `{pitch: "higher"\|"lower", f0_hz}`, measured from the voice; don't infer anything from the names. |
@@ -38,6 +38,7 @@ Clients send `ping…` strings about once a second as keepalive, and JSON messag
 | `send-text` | `{content, options: {run_immediately: true}}` | Typed input, answered like speech (spoken reply). |
 | `client-message` | `{t: "stop"}` | **STOP.** Interrupts the bot immediately. Handled by the pipeline, not the LLM. Clients should also mute their own playback at once, since WebRTC may still hold a few hundred milliseconds of buffered audio. |
 | `client-message` | `{t: "set-voice", d: {voice}}` | Switches the voice for later utterances. Confirmed with `choana-voice`. |
+| `client-message` | `{t: "set-reasoning", d: {reasoning}}` | Turns model reasoning on or off from the next reply. Confirmed with `choana-reasoning`. |
 | `disconnect-bot` | | Ends the session. |
 
 ### Bot → client (standard RTVI, as used by the web UI)
@@ -48,9 +49,10 @@ Clients send `ping…` strings about once a second as keepalive, and JSON messag
 
 | `data.type` | Fields | When |
 |---|---|---|
-| `choana-session` | `session_id, voice, voices, llm_model, health` | once, after `client-ready`. `health` is true when the mission core is connected. |
-| `choana-latency` | `turn, user_text, vad_stop_ms, stt_final_ms, turn_end_ms, llm_first_ms, tts_first_ms, bot_speaking_ms, interrupted_before_reply` | after each turn, when the bot starts speaking. Times are ms after the estimated end of the user's speech, measured on the server. |
+| `choana-session` | `session_id, voice, voices, llm_model, reasoning, health` | once, after `client-ready`. `health` is true when the mission core is connected. |
+| `choana-latency` | `turn, user_text, vad_stop_ms, stt_final_ms, turn_end_ms, llm_first_ms, tts_first_ms, bot_speaking_ms, interrupted_before_reply, reasoning` | after each turn, when the bot starts speaking. Times are ms after the estimated end of the user's speech, measured on the server. |
 | `choana-voice` | `voice` | after `set-voice` |
+| `choana-reasoning` | `reasoning` | after `set-reasoning` |
 | `choana-readout` | `provenance_id, template_id, text, values, profile_ref, ts` | each **verified readout** from the mission core, just before it is spoken (verbatim, after a two-tone earcon). Clients must render it apart from model speech; the web UI shows it as `VERIFIED`, with its provenance. |
 | `choana-guard` | `blocked, matched, replacement` | the model's own text stated a health value and was replaced before it was spoken |
 

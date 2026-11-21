@@ -121,6 +121,12 @@
         <div class="panel settings">
           <h2>Settings</h2>
           <label>Voice <select id="voice-select"></select></label>
+          <label title="The model thinks before each reply. In the benchmark it picked the right tool slightly more often, but took about 1.5 s instead of 0.4 s to start, and up to several seconds.">Model reasoning
+            <select id="reasoning-select">
+              <option value="off">Off · fast replies</option>
+              <option value="on">On · slower, ~1–3 s to start</option>
+            </select>
+          </label>
           <label>Microphone <select id="mic-select"><option value="">Default</option></select></label>
           <label>Speaker <select id="speaker-select"><option value="">Default</option></select></label>
         </div>

@@ -28,6 +28,8 @@ const sendBtn = $<HTMLButtonElement>("send-btn");
 const orb = $<HTMLDivElement>("orb");
 const stateLabel = $<HTMLDivElement>("state-label");
 const voiceSelect = $<HTMLSelectElement>("voice-select");
+const reasoningSelect = $<HTMLSelectElement>("reasoning-select");
+reasoningSelect.value = localStorage.getItem("choana-reasoning") === "on" ? "on" : "off";
 const micSelect = $<HTMLSelectElement>("mic-select");
 const speakerSelect = $<HTMLSelectElement>("speaker-select");
 const botAudio = $<HTMLAudioElement>("bot-audio");
@@ -294,8 +296,13 @@ async function connect() {
       onServerMessage: (data: { type?: string } & Record<string, unknown>) => {
         if (data.type === "choana-latency") showLatency(data as Record<string, number>);
         else if (data.type === "choana-session") {
-          system(`Session ${data.session_id} · model ${data.llm_model} · voice ${data.voice}`);
+          system(
+            `Session ${data.session_id} · model ${data.llm_model} · reasoning ${data.reasoning ? "on" : "off"} · voice ${data.voice}`,
+          );
         } else if (data.type === "choana-voice") system(`Voice changed to ${data.voice}.`);
+        else if (data.type === "choana-reasoning") {
+          system(data.reasoning ? "Model reasoning on: replies will start more slowly." : "Model reasoning off.");
+        }
         else if (data.type === "choana-readout") showReadout(data as unknown as Readout);
         else if (data.type === "choana-prompt") {
           const li = addMessage("readout", String(data.text));
@@ -320,7 +327,10 @@ async function connect() {
     await client.initDevices();
     await refreshDevices();
     await client.connect({
-      webrtcRequestParams: { endpoint: "/api/offer", requestData: { voice: voiceSelect.value || undefined } },
+      webrtcRequestParams: {
+        endpoint: "/api/offer",
+        requestData: { voice: voiceSelect.value || undefined, reasoning: reasoningSelect.value === "on" },
+      },
     });
   } catch (e) {
     system(`Could not connect: ${e instanceof Error ? e.message : String(e)}`);
@@ -429,6 +439,10 @@ textForm.addEventListener("submit", async (e) => {
 
 voiceSelect.addEventListener("change", () => {
   if (client && connected) client.sendClientMessage("set-voice", { voice: voiceSelect.value });
+});
+reasoningSelect.addEventListener("change", () => {
+  localStorage.setItem("choana-reasoning", reasoningSelect.value);
+  if (client && connected) client.sendClientMessage("set-reasoning", { reasoning: reasoningSelect.value === "on" });
 });
 micSelect.addEventListener("change", () => client?.updateMic(micSelect.value));
 // Long device names are truncated in the box; show the full name on hover.

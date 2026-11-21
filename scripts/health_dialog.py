@@ -6,6 +6,10 @@ readouts as VERIFIED, blocked model text as GUARD. Then prints the core's record
 
     .venv/bin/python scripts/health_dialog.py                 # default dialog: symptom intake
     .venv/bin/python scripts/health_dialog.py --lines "What's my heart rate?" "And my temperature trend?"
+    .venv/bin/python scripts/health_dialog.py --url http://localhost:7861 --reasoning   # model reasoning on
+
+Each turn also prints when the first reply audio started (from sending the line), and the
+median over the dialog at the end.
 """
 
 from __future__ import annotations
@@ -13,6 +17,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import statistics
 import sys
 import time
 import uuid
@@ -69,6 +74,7 @@ async def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--url", default="http://localhost:7860")
     ap.add_argument("--lines", nargs="*", default=DEFAULT)
+    ap.add_argument("--reasoning", action="store_true", help="turn model reasoning on for this session")
     a = ap.parse_args()
 
     pc = RTCPeerConnection()
@@ -95,7 +101,7 @@ async def main() -> int:
     async with aiohttp.ClientSession() as http:
         async with http.post(
             a.url + "/api/offer",
-            json={"sdp": pc.localDescription.sdp, "type": pc.localDescription.type, "request_data": {"greet": False}},
+            json={"sdp": pc.localDescription.sdp, "type": pc.localDescription.type, "request_data": {"greet": False, "reasoning": a.reasoning}},
         ) as r:
             answer = await r.json()
     await pc.setRemoteDescription(RTCSessionDescription(sdp=answer["sdp"], type=answer["type"]))
@@ -111,6 +117,7 @@ async def main() -> int:
     ka = asyncio.ensure_future(keepalive())
     send("client-ready", {"version": "2.3.0", "about": {"library": "choana-health-dialog"}})
     await client.wait_for(is_type("bot-ready"), 15)
+    firsts: list[float] = []
     try:
         for line in a.lines:
             print(f"  USER      {line}")
@@ -121,6 +128,10 @@ async def main() -> int:
             except asyncio.TimeoutError:
                 print("    (no spoken reply)")
             render(client, t)
+            started = [e for e, m in client.events if e >= t and m.get("type") == "bot-started-speaking"]
+            if started:
+                firsts.append((started[0] - t) * 1000)
+                print(f"    (first audio after {firsts[-1]:.0f} ms)")
     finally:
         ka.cancel()
         await pc.close()
@@ -128,6 +139,9 @@ async def main() -> int:
     async with aiohttp.ClientSession() as http:
         async with http.get(a.url + "/api/health") as r:
             snap = await r.json()
+    if firsts:
+        print(f"\nreasoning {'on' if a.reasoning else 'off'}: first audio median {statistics.median(firsts):.0f} ms, "
+              f"max {max(firsts):.0f} ms over {len(firsts)} turns")
     print("\ncore record:")
     print("  symptoms:   ", json.dumps(snap["symptoms"]))
     print("  escalations:", json.dumps(snap["escalations"]))

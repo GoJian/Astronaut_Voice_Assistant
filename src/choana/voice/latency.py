@@ -50,6 +50,7 @@ class TurnLatencyObserver(BaseObserver):
         self._path = Path(path)
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._label = run_label
+        self.extra: dict = {}  # written into every row, e.g. {"reasoning": False}
         self._seen: set[int] = set()
         self._turn = 0
         self._reset()
@@ -115,6 +116,7 @@ class TurnLatencyObserver(BaseObserver):
             "ts": round(self._speech_end, 3),
             "user_text": self._text,
             "interrupted_before_reply": self._interrupted,
+            **self.extra,
             **{f"{s}_ms": round(self._marks[s] * 1000) for s in STAGES if s in self._marks},
         }
         with self._path.open("a") as f:
