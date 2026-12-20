@@ -1,11 +1,23 @@
 # Choana model services for DGX Spark, split into two profiles:
 #   llm     vLLM, port 8000 (OpenAI-compatible)
 #   speech  ASR, port 8080 (WebSocket) and TTS, port 8001 (HTTP)
+#   voxtral experimental ASR: Voxtral Mini 4B Realtime in vLLM, port 8002
+#           (/v1/realtime WebSocket), bound to jspark3's direct link to jspark1
+#           (VOXTRAL_HOST, default 10.10.13.2). Lab F36.
+#   super, qwen-flash, gemma4  alternative language models chosen per session in the portal
+#           (lab F37), each bound to one address: Nemotron 3.5 Super on jspark2's link to
+#           jspark1 (10.10.12.2:8000), Qwen3.8 Flash-Next beside Voxtral on jspark3's link
+#           (10.10.13.2:8003), Gemma 4 26B-A4B on jspark1's loopback (127.0.0.1:8004). The
+#           gateway finds them through CHOANA_LLM_SUPER_URL, _QWEN_FLASH_URL, _GEMMA4_URL.
 #
 # Two nodes (recommended; the LLM and TTS otherwise compete for one GPU, see
 # docs/lab-notebook.md 2026-11-19 "GPU contention"):
 #   jspark1$ docker compose -f deploy/spark/compose.yaml --profile llm up -d
 #   jspark2$ docker compose -f deploy/spark/compose.yaml --profile speech up -d
+#   jspark3$ docker compose -f deploy/spark/compose.yaml --profile voxtral up -d --build
+#   jspark2$ docker compose -f deploy/spark/compose.yaml --profile super up -d
+#   jspark1$ docker compose -f deploy/spark/compose.yaml --profile gemma4 up -d
+#   jspark3$ docker compose -f deploy/spark/compose.yaml --profile voxtral --profile qwen-flash up -d
 # One node:
 #   docker compose -f deploy/spark/compose.yaml --profile llm --profile speech up -d
 #
@@ -85,3 +97,174 @@ services:
       - *hf-cache
       - ../../speech_server:/app/speech_server:ro
     command: ["python", "-m", "speech_server.tts_server", "--port", "8001"]
+
+  voxtral:
+    <<: *gpu
+    profiles: [voxtral]
+    build: ./voxtral
+    image: choana-voxtral:dev
+    container_name: choana-voxtral
+    network_mode: host
+    ipc: host
+    restart: unless-stopped
+    environment:
+      VLLM_DISABLE_COMPILE_CACHE: "1"
+    volumes:
+      - *hf-cache
+    command:
+      - mistralai/Voxtral-Mini-4B-Realtime-2602
+      - --host=${VOXTRAL_HOST:-10.10.13.2}
+      - --port=8002
+      - --served-model-name=voxtral
+      - --tokenizer-mode=mistral
+      - '--compilation-config={"cudagraph_mode": "PIECEWISE"}'
+      # 0.15 (was 0.3) leaves room for Qwen3.8 Flash-Next on the same node (lab F37).
+      - --gpu-memory-utilization=0.15
+      - --max-model-len=8192
+
+  # Nemotron 3.5 Super VL 120B-A12B (lab F37). The DGX Spark recipe from the model card, with
+  # one sequence, LiLiCorr speculative decoding, text only and a 64K context. Its architecture
+  # needs a vLLM nightly (not in v0.27.1). Uses ~0.72 of jspark2's memory next to ASR and TTS.
+  llm-super:
+    <<: *gpu
+    profiles: [super]
+    image: vllm/vllm-openai:cu134-nightly-cf5cea2da37d3dfed27d2e0aa3041c3e553c2d57
+    container_name: choana-llm-super
+    network_mode: host
+    ipc: host
+    restart: unless-stopped
+    volumes:
+      - *hf-cache
+      - ${HOME}/.cache/vllm:/root/.cache/vllm
+    command:
+      - nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-NVFP4
+      - --served-model-name=super
+      - --host=${SUPER_HOST:-10.10.12.2}
+      - --port=8000
+      - --max-num-seqs=1
+      - --trust-remote-code
+      - --gpu-memory-utilization=0.72
+      - --max-model-len=65536
+      - --max-num-batched-tokens=8192
+      - --speculative_config.model=nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-NVFP4-LiLiCorr
+      - --speculative_config.num_speculative_tokens=7
+      - --speculative_config.method=dflash
+      - --mamba-backend=flashinfer
+      - --mamba-ssm-cache-dtype=float16
+      - --enable-mamba-cache-stochastic-rounding
+      - --mamba-cache-philox-rounds=5
+      - --enable-mamba-shared-prefix-checkpoint
+      - '--limit-mm-per-prompt={"image": 0, "video": 0}'
+      - --block-size=64
+      - --prefix-match-unit=64
+      - --enable-auto-tool-choice
+      - --tool-call-parser=qwen3_coder
+      - --reasoning-parser=nemotron_v3
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://${SUPER_HOST:-10.10.12.2}:8000/health"]
+      interval: 15s
+      start_period: 900s
+
+  # Gemma 4 26B-A4B (lab F37), NVIDIA's NVFP4 checkpoint, beside Lightning on jspark1. Its
+  # config needs the nightly: v0.27.1's transformers rejects its per-layer head_dim.
+  llm-gemma4:
+    <<: *gpu
+    profiles: [gemma4]
+    image: vllm/vllm-openai:cu134-nightly-cf5cea2da37d3dfed27d2e0aa3041c3e553c2d57
+    container_name: choana-llm-gemma4
+    network_mode: host
+    ipc: host
+    restart: unless-stopped
+    volumes:
+      - *hf-cache
+      - ${HOME}/.cache/vllm:/root/.cache/vllm
+    command:
+      - nvidia/Gemma-4-26B-A4B-NVFP4
+      - --served-model-name=gemma4
+      - --host=127.0.0.1
+      - --port=8004
+      - --gpu-memory-utilization=0.18
+      - --max-model-len=32768
+      - --kv-cache-dtype=fp8
+      - --enable-prefix-caching
+      - '--limit-mm-per-prompt={"image": 0, "audio": 0, "video": 0}'
+      - --enable-auto-tool-choice
+      - --tool-call-parser=gemma4
+      - --reasoning-parser=gemma4
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:8004/health"]
+      interval: 15s
+      start_period: 600s
+
+  # Qwen3.8 Flash-Next 125B-A6B (lab F37): NVIDIA's FP4-Local checkpoint, which its model card
+  # says needs this community vLLM build (upstream vLLM lacks its NVFP4 scale format). Image
+  # pinned to the digest of a published DGX Spark recipe, and the same launch settings
+  # (github.com/sojufx/Qwen3.8-Flash-Next-FP4-Local-DGX-Spark-Recipe), but a 64K context, two
+  # sequences and less memory so it fits beside Voxtral. The n-gram embedding table stays on
+  # disk (VLLM_PLE_TABLE_MEMORY=disk). The image needs seccomp and AppArmor unconfined.
+  llm-qwen-flash:
+    <<: *gpu
+    profiles: [qwen-flash]
+    image: eugr/spark-vllm-b12x@sha256:03a956544e9f9b4b7ba91690469fbe7848bdbef29a7d2e0f5788368467bb3595
+    container_name: choana-llm-qwen-flash
+    network_mode: host
+    ipc: host
+    init: true
+    shm_size: 16g
+    restart: unless-stopped
+    security_opt: [seccomp=unconfined, apparmor=unconfined]
+    ulimits:
+      memlock: -1
+      stack: 67108864
+    volumes:
+      - *hf-cache
+      - ${HOME}/.cache/choana-qwen-flash/vllm:/root/.cache/vllm
+      - ${HOME}/.cache/choana-qwen-flash/flashinfer:/root/.cache/flashinfer
+      - ${HOME}/.cache/choana-qwen-flash/triton:/root/.triton
+      - ${HOME}/.cache/choana-qwen-flash/b12x:/root/.cache/b12x
+    environment:
+      HF_HUB_OFFLINE: "1"
+      VLLM_PLE_TABLE_MEMORY: disk
+      B12X_DISK_BACKEND: io_uring
+      CUTE_DSL_ARCH: sm_121a
+      SAFETENSORS_FAST_GPU: "1"
+      VLLM_WORKER_MULTIPROC_METHOD: spawn
+      VLLM_SSM_CONV_STATE_LAYOUT: DS
+      VLLM_USE_AOT_COMPILE: "1"
+      VLLM_USE_MEGA_AOT_ARTIFACT: "1"
+      VLLM_USE_V2_MODEL_RUNNER: "1"
+      B12X_POLICY_MODE: auto
+      VLLM_MXFP8_LM_HEAD: "1"
+      VLLM_B12X_MOE_FP4_LAYER_MAX_INPUT_SCALE: w13
+      VLLM_B12X_MOE_FP4_FORCE_A16: "1"
+      B12X_W4A16_A4_PREFILL: "1"
+    entrypoint: ["/usr/local/bin/vllm", "serve"]
+    command:
+      - nvidia/Qwen3.8-Flash-Next-FP4-Local
+      - --served-model-name=qwen-flash
+      - --host=${QWEN_FLASH_HOST:-10.10.13.2}
+      - --port=8003
+      - --tensor-parallel-size=1
+      - --mamba-cache-mode=align
+      - --enable-prefix-caching
+      - --enable-chunked-prefill
+      - --dtype=bfloat16
+      - --kv-cache-dtype=fp8
+      - --quantization=modelopt_mixed
+      - --block-size=16
+      - --load-format=b12x
+      - --max-model-len=65536
+      - --max-num-seqs=2
+      - --max-num-batched-tokens=4096
+      - '--speculative-config={"method":"mtp","num_speculative_tokens":3,"rejection_sample_method":"standard"}'
+      - --gdn-decode-kernel=b12x
+      - --linear-backend=b12x
+      - --moe-backend=b12x
+      - --no-enable-flashinfer-autotune
+      - '--limit-mm-per-prompt={"image": 0, "video": 0}'
+      - --reasoning-parser=qwen3
+      - --tool-call-parser=qwen3_xml
+      - --enable-auto-tool-choice
+      - '--default-chat-template-kwargs={"enable_thinking": false}'
+      - '--compilation-config={"pass_config":{"fuse_act_quant":true}}'
+      - --gpu-memory-utilization=0.62

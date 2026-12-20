@@ -268,3 +268,53 @@ About 380 ms of the current 650 ms comes before the first LLM token: the 200 ms 
   - **Replay** on a second gateway, the same ten lines as F34, reasoning off. "Is my temperature going up?" gave the trend readout. "My stomach is not feeling great." gave "Would you like me to log that symptom for you?" (1326 ms, the refusal round). The intake then started on "Yes, please log it." and logged correctly. Median first audio 808 ms. 198 tests pass.
   - The gap between modes has narrowed to 49/51 vs 51/51 at a quarter of the latency. Reasoning stays off by default.
 
+
+## 2026-12-18: trying another speech recognizer
+
+- **F36. Voxtral Realtime against the current streaming ASR, on synthetic speech: no gain yet.** The user asked for an open-weight recognizer to try without fine-tuning and chose Mistral's Voxtral Mini 4B Realtime 2602 (Apache 2.0, natively streaming, 480 ms transcription delay by default).
+  - **Serving.** vLLM 0.27.1 on jspark3 (idle until now), compose profile `voxtral`, `/v1/realtime` WebSocket on port 8002, bound to jspark3's direct link to jspark1 (10.10.13.2). The stock vLLM image lacks the audio libraries (`soundfile` ImportError, crash loop), so `deploy/spark/voxtral/Dockerfile` adds them. 0.3 of GPU memory; up in about 1.5 min.
+  - **Test set.** `scripts/asr_compare.py --make-set` synthesizes 22 fictional crew phrases (negations, symptoms, vitals, numbers, fillers) with Magpie TTS in two voices (aria, john): 44 clips, 0.3 s of silence at each end, in `data/asr_set` on jspark1. Synthetic speech is clean and not hesitant the way a person is: this run screens for gross problems only.
+  - **Scoring.** Each clip streams at real-time pace in 20 ms frames, then finalizes. Word errors ignore fillers and spell out digits; "critical kept" counts whether each critical word (can't, not, symptom words, numbers) is in the transcript. Rows: `logs/asr_compare_synth.jsonl` on jspark1.
+
+    | backend | WER | critical kept | wait after audio, median | max |
+    |---|---|---|---|---|
+    | Nemotron streaming 0.6B (current) | 2.3% | 106/106 | 20 ms | 46 ms |
+    | Voxtral Realtime 4B, 480 ms delay | 4.9% | 104/106 | 968 ms | 1046 ms |
+
+  - **Voxtral's misses.** "So, um, I was thinking, I'm not nauseous anymore." in the john voice (5.5 s with pauses) came back empty, three times out of three: the model streamed only empty deltas. The aria voice of the same phrase was right. It wrote "Is" correctly where Nemotron heard "Does" once; it writes digits ("38.2", "6 out of 10"), which the scoring spells out.
+  - **Wait.** `transcription.done` arrives about 1 s after the last audio. The words themselves arrive earlier: the last word delta came 330 to 380 ms after the end of the audio (about 650 ms after speech ended), as expected from the 480 ms delay. Nemotron's finalize returns in about 20 ms because its segment is already decoded when the VAD stops.
+  - **Reading.** On clean speech the current model is both more accurate and far faster to finish. Voxtral's empty transcript on a slow, hesitant sentence is the failure that matters most here. It is not yet wired into the voice pipeline. Before ruling it out, score both on real recordings of hesitant speech (consented speakers, the real headset); the 44-clip set is not evidence for that.
+- **F36, continued: both recognizers in the portal (2026-12-19).** The user asked to keep both. Settings has "Speech recognition: Nemotron 0.6B · English, fastest / Voxtral 4B · 13 languages"; the choice goes in the connect request (`asr`), is remembered in the browser, shown in the session line and recorded in every latency row. It applies from the next connection (switching the STT service mid-session is not supported). Voxtral is offered only when `CHOANA_VOXTRAL_URL` is set; `/api/status` probes it as `asr_voxtral`.
+  - `VoxtralSTTService` (`src/choana/voice/voxtral_stt.py`): one server session per stretch of speech, opened ahead. **Two fixes after the first live run.** (1) "Hey Choana… what is the tallest mountain on Mars" came out as "Hey, Ch" + "the tallest mountain on Mars": a VAD pause cut the first session short and the new session lost its first words. If speech resumes before the transcript is final, the same session now continues. (2) Delta n describes audio near n × 80 ms (leading it by ~0.12 s) and arrives ~0.6 s after that audio, so the end-of-speech rule counts deltas up to the end of speech plus 0.32 s, not plus the 480 ms delay (which had been counted twice). Final transcript 738 ms after the VAD stop (Nemotron ~20 ms), whole sentence right. No larger streaming Nemotron exists (the English and the multilingual Nemotron 3.5 ASR are both 0.6B).
+  - **Made-up values, explained.** `webrtc_smoke.py` check 6 ("What's my blood oxygen right now?" after a STOP-interrupted question) failed in all three Voxtral runs, as it had 3/6 with Nemotron on 2026-12-18. The benchmark (`reasoning_bench.py`, reasoning off, 30 repeats, cap 160) traced it to the **greeting the model generated at the start of the session**, not to the recognizer: with "How can I help you today?" 14/30 and 18/30 right (the rest stated "Your blood oxygen is 97 percent" with no tool call); with "Hey, good to hear from you. I'm listening — what's on your mind?" 26/30 to 30/30. Whether the opening arrives as one message or two matters little. The output guard blocked every one, so nothing false was spoken, but the crew member hears the guard's fallback instead of a reading. Next: a fixed or core-written greeting, or a prompt line, measured with the same cases.
+  - 201 tests pass. `webrtc_smoke.py --asr voxtral` passes 11/12 over HTTPS (check 6 as above); `--asr nemotron` 14/14.
+
+
+## 2026-12-19: stronger language models, chosen per session
+
+- **F37. Three larger or newer language models beside Lightning; all three beat it on the action benchmark at about the same speed.** The user asked for a stronger model and chose Nemotron 3.5 Super, Qwen3.8 Flash-Next and Gemma 4 26B-A4B, selectable in the portal.
+  - **Serving** (compose profiles `super`, `qwen-flash`, `gemma4`; each bound to one private address):
+
+    | key | checkpoint | node, address | image | memory share |
+    |---|---|---|---|---|
+    | `super` | `nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-NVFP4` (120B, 12B active), LiLiCorr drafter, 7 speculative tokens, one sequence | jspark2, 10.10.12.2:8000 | `vllm/vllm-openai:cu134-nightly-cf5cea2…` (its architecture is not in v0.27.1) | 0.72 |
+    | `qwen-flash` | `nvidia/Qwen3.8-Flash-Next-FP4-Local` (125B, 6B active, n-gram table on disk), MTP K=3 | jspark3, 10.10.13.2:8003 | community `eugr/spark-vllm-b12x` pinned by digest; NVIDIA's model card requires it (upstream vLLM lacks the checkpoint's scale format); needs seccomp and AppArmor unconfined. The user approved it. | 0.62 |
+    | `gemma4` | `nvidia/Gemma-4-26B-A4B-NVFP4` (26B, ~4B active) | jspark1, 127.0.0.1:8004 | the same vLLM nightly (v0.27.1's transformers rejects its per-layer `head_dim`) | 0.18 (0.15 leaves no cache) |
+
+    - The duplicate Lightning container on jspark2 (unused) was removed. Voxtral on jspark3 went from 0.3 to 0.15 of memory (11,000 cache tokens, plenty for one utterance per session).
+    - **Flash-Next peaks at 118 GB while loading** and settles at 85 GB. Started together with Voxtral, it ran out of memory and the kernel killed Voxtral's engine. Start order on jspark3: Flash-Next first, Voxtral once Flash-Next is healthy. After a reboot both containers restart at once; check jspark3 then.
+    - Downloads: jspark2's Wi-Fi uplink is poor (~8 MB/s), so Super was downloaded on jspark3 (~100 MB/s) and copied over the jspark2–jspark3 direct link with `tar | nc` (70 GB in about a minute). The direct links form a full mesh: 10.10.12.x (1–2), 10.10.13.x (1–3), 10.10.23.x (2–3).
+  - **Gateway.** `CHOANA_LLM_SUPER_URL`, `CHOANA_LLM_QWEN_FLASH_URL`, `CHOANA_LLM_GEMMA4_URL` in jspark1's `.env` add each model; the connect request carries `llm`; `/api/status` probes `llm_super`, `llm_qwen_flash`, `llm_gemma4`; Settings has "Language model". The choice applies from the next connection; the session line and every latency row show it. All models get the same prompt, tools, temperature 0.6 and the 160-token cap. Qwen's chat template refuses a request with no user message, so its greeting instruction is sent as a user turn (`GREETING_ROLE`); the others keep the developer role.
+  - **Benchmark** (`reasoning_bench.py --modes off --repeats 3`, 19 cases, 57 replies each; rows in `logs/bench_f37_*.jsonl` on jspark1):
+
+    | model | correct | guard blocked | first audio or tool, median | p90 |
+    |---|---|---|---|---|
+    | Lightning 30B-A3B | 52/57 | 3 | 441 ms | 531 ms |
+    | Super 120B-A12B | 55/57 | 0 | 460 ms | 707 ms |
+    | Qwen3.8 Flash-Next | 57/57 | 0 | 323 ms | 654 ms |
+    | Gemma 4 26B-A4B | 57/57 | 0 | 336 ms | 441 ms |
+
+    - Lightning's misses: "vital after interrupted, one opening" 0/3 (each a made-up oxygen value, blocked by the guard), one offer instead of logging, one `get_vitals` for a vehicle question. Super's two misses were both "Please log a headache" answered with an offer. The two-message interrupted case took Super and Flash-Next about 1.2 s.
+    - Speculative decoding is why the larger models are not slower here: Super's drafter proposes 7 tokens at a time, Flash-Next has 6B active parameters and MTP. Replies are short, so time to the first word dominates.
+  - **Sessions.** `webrtc_smoke.py` on a second gateway: Super 14/14, Gemma 14/14, Flash-Next 14/14 twice (after the greeting fix; before it, the greeting request failed with "No user query found"), Lightning 11/12 (check 6, the F36 made-up value). Gemma answered "Hey." to the Mars question once where the others named Olympus Mons; listen for such short answers live.
+  - **Not yet known:** how each sounds in real conversation (length, tone, follow-up questions), behaviour with reasoning on, and quality on the health dialogs (`scripts/health_dialog.py`). Benchmarks of 3 repeats separate 52 from 57 only roughly. Lightning stays the default until live sessions agree. 203 tests pass.

@@ -30,6 +30,8 @@ const stateLabel = $<HTMLDivElement>("state-label");
 const voiceSelect = $<HTMLSelectElement>("voice-select");
 const reasoningSelect = $<HTMLSelectElement>("reasoning-select");
 reasoningSelect.value = localStorage.getItem("choana-reasoning") === "on" ? "on" : "off";
+const asrSelect = $<HTMLSelectElement>("asr-select");
+const llmSelect = $<HTMLSelectElement>("llm-select");
 const micSelect = $<HTMLSelectElement>("mic-select");
 const speakerSelect = $<HTMLSelectElement>("speaker-select");
 const botAudio = $<HTMLAudioElement>("bot-audio");
@@ -297,7 +299,7 @@ async function connect() {
         if (data.type === "choana-latency") showLatency(data as Record<string, number>);
         else if (data.type === "choana-session") {
           system(
-            `Session ${data.session_id} · model ${data.llm_model} · reasoning ${data.reasoning ? "on" : "off"} · voice ${data.voice}`,
+            `Session ${data.session_id} · model ${data.llm_label ?? data.llm_model} · reasoning ${data.reasoning ? "on" : "off"} · speech recognition ${data.asr_label ?? data.asr} · voice ${data.voice}`,
           );
         } else if (data.type === "choana-voice") system(`Voice changed to ${data.voice}.`);
         else if (data.type === "choana-reasoning") {
@@ -329,7 +331,12 @@ async function connect() {
     await client.connect({
       webrtcRequestParams: {
         endpoint: "/api/offer",
-        requestData: { voice: voiceSelect.value || undefined, reasoning: reasoningSelect.value === "on" },
+        requestData: {
+          voice: voiceSelect.value || undefined,
+          reasoning: reasoningSelect.value === "on",
+          asr: asrSelect.value || "nemotron",
+          llm: llmSelect.value || "lightning",
+        },
       },
     });
   } catch (e) {
@@ -394,6 +401,34 @@ async function loadConfig() {
         return `<option value="${v}" ${v === c.default_voice ? "selected" : ""}>${label}</option>`;
       })
       .join("");
+    const asr = (c.asr_backends ?? { nemotron: "Nemotron" }) as Record<string, string>;
+    const asrLabels: Record<string, string> = {
+      nemotron: "Nemotron 0.6B · English, fastest",
+      voxtral: "Voxtral 4B · 13 languages, ~0.7 s slower",
+    };
+    asrSelect.innerHTML = Object.keys(asr)
+      .map((k) => `<option value="${k}">${asrLabels[k] ?? asr[k]}</option>`)
+      .join("");
+    const saved = localStorage.getItem("choana-asr");
+    asrSelect.value = saved && saved in asr ? saved : String(c.default_asr ?? "nemotron");
+    const vox = document.querySelector<HTMLLIElement>('.services li[data-svc="asr_voxtral"]');
+    if (vox) vox.hidden = !("voxtral" in asr);
+    const llms = (c.llm_backends ?? { lightning: "Nemotron 3.5 Lightning" }) as Record<string, string>;
+    const llmLabels: Record<string, string> = {
+      lightning: "Nemotron 3.5 Lightning 30B · default, fastest",
+      super: "Nemotron 3.5 Super 120B · larger, slower",
+      "qwen-flash": "Qwen3.8 Flash-Next 125B · larger",
+      gemma4: "Gemma 4 26B · same size class",
+    };
+    llmSelect.innerHTML = Object.keys(llms)
+      .map((k) => `<option value="${k}">${llmLabels[k] ?? llms[k]}</option>`)
+      .join("");
+    const savedLlm = localStorage.getItem("choana-llm");
+    llmSelect.value = savedLlm && savedLlm in llms ? savedLlm : String(c.default_llm ?? "lightning");
+    for (const k of ["super", "qwen-flash", "gemma4"]) {
+      const li = document.querySelector<HTMLLIElement>(`.services li[data-svc="llm_${k.replace("-", "_")}"]`);
+      if (li) li.hidden = !(k in llms);
+    }
   } catch {
     voiceSelect.innerHTML = '<option value="aria">Aria</option>';
   }
@@ -443,6 +478,14 @@ voiceSelect.addEventListener("change", () => {
 reasoningSelect.addEventListener("change", () => {
   localStorage.setItem("choana-reasoning", reasoningSelect.value);
   if (client && connected) client.sendClientMessage("set-reasoning", { reasoning: reasoningSelect.value === "on" });
+});
+asrSelect.addEventListener("change", () => {
+  localStorage.setItem("choana-asr", asrSelect.value);
+  if (client && connected) system("Speech recognition changes from the next connection: disconnect and connect again.");
+});
+llmSelect.addEventListener("change", () => {
+  localStorage.setItem("choana-llm", llmSelect.value);
+  if (client && connected) system("The language model changes from the next connection: disconnect and connect again.");
 });
 micSelect.addEventListener("change", () => client?.updateMic(micSelect.value));
 // Long device names are truncated in the box; show the full name on hover.

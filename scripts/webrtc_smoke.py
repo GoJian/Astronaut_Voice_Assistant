@@ -136,6 +136,8 @@ async def main() -> int:
     ap.add_argument("--url", default="http://localhost:7860")
     ap.add_argument("--wav", required=True, help="a spoken question (any rate, mono or stereo)")
     ap.add_argument("--show-output", action="store_true", help="print every bot-output message")
+    ap.add_argument("--asr", default="nemotron", help="speech recognizer for the session: nemotron | voxtral")
+    ap.add_argument("--llm", default="lightning", help="language model for the session: lightning | super | qwen-flash | gemma4")
     a = ap.parse_args()
 
     results: list[tuple[str, bool, str]] = []
@@ -177,7 +179,7 @@ async def main() -> int:
     async with aiohttp.ClientSession() as http:
         async with http.post(
             a.url + "/api/offer",
-            json={"sdp": pc.localDescription.sdp, "type": pc.localDescription.type, "request_data": {"voice": "aria"}},
+            json={"sdp": pc.localDescription.sdp, "type": pc.localDescription.type, "request_data": {"voice": "aria", "asr": a.asr, "llm": a.llm}},
         ) as r:
             if r.status != 200:
                 print(f"offer failed: HTTP {r.status} {await r.text()}")

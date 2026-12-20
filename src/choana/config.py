@@ -3,6 +3,11 @@
   CHOANA_LLM_URL        default http://localhost:8000/v1
   CHOANA_LLM_MODEL      default lightning
   CHOANA_ASR_URL        default ws://localhost:8080
+  CHOANA_VOXTRAL_URL    vLLM realtime endpoint of Voxtral Realtime, offered as a second speech
+                        recognizer per session (default empty: Nemotron only; lab F36)
+  CHOANA_LLM_SUPER_URL, CHOANA_LLM_QWEN_FLASH_URL, CHOANA_LLM_GEMMA4_URL
+                        alternative language models offered per session, each an OpenAI-
+                        compatible endpoint serving the model under its key (default empty; lab F37)
   CHOANA_TTS_URL        default http://localhost:8001
   CHOANA_TTS            magpie (default) | kokoro (CPU fallback; needs pipecat-ai[kokoro])
   CHOANA_VOICE          default Magpie voice: aria, sofia, leo, jason, john
@@ -53,6 +58,12 @@ class Config:
     llm_url: str = field(default_factory=lambda: _env("CHOANA_LLM_URL", "http://localhost:8000/v1"))
     llm_model: str = field(default_factory=lambda: _env("CHOANA_LLM_MODEL", "lightning"))
     asr_url: str = field(default_factory=lambda: _env("CHOANA_ASR_URL", "ws://localhost:8080"))
+    voxtral_url: str = field(default_factory=lambda: _env("CHOANA_VOXTRAL_URL", ""))
+    # Alternative language models, chosen per session (lab F37). Each URL is an OpenAI-compatible
+    # vLLM endpoint whose served model name is the key (super, qwen-flash, gemma4).
+    llm_super_url: str = field(default_factory=lambda: _env("CHOANA_LLM_SUPER_URL", ""))
+    llm_qwen_flash_url: str = field(default_factory=lambda: _env("CHOANA_LLM_QWEN_FLASH_URL", ""))
+    llm_gemma4_url: str = field(default_factory=lambda: _env("CHOANA_LLM_GEMMA4_URL", ""))
     tts_url: str = field(default_factory=lambda: _env("CHOANA_TTS_URL", "http://localhost:8001"))
     tts_engine: str = field(default_factory=lambda: _env("CHOANA_TTS", "magpie"))
     voice: str = field(default_factory=lambda: _env("CHOANA_VOICE", "aria"))
@@ -69,3 +80,21 @@ class Config:
     @property
     def asr_health_url(self) -> str:
         return self.asr_url.replace("ws://", "http://").replace("wss://", "https://").rstrip("/") + "/health"
+
+    @property
+    def voxtral_health_url(self) -> str:
+        base = self.voxtral_url.replace("ws://", "http://").replace("wss://", "https://")
+        return base.removesuffix("/").removesuffix("/v1/realtime") + "/health"
+
+    def llm_endpoints(self) -> dict[str, tuple[str, str]]:
+        """Language models offered for a session: key -> (base URL, served model name). The
+        default (CHOANA_LLM_URL, CHOANA_LLM_MODEL) is always first, under the key "lightning"."""
+        endpoints = {"lightning": (self.llm_url, self.llm_model)}
+        for key, url in (("super", self.llm_super_url), ("qwen-flash", self.llm_qwen_flash_url), ("gemma4", self.llm_gemma4_url)):
+            if url:
+                endpoints[key] = (url, key)
+        return endpoints
+
+    def asr_backends(self) -> list[str]:
+        """Speech recognizers a session may choose; the first is the default."""
+        return ["nemotron"] + (["voxtral"] if self.voxtral_url else [])

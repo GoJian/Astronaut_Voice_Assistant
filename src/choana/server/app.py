@@ -3,7 +3,7 @@
 Routes:
   GET   /                 the web UI (static files from web/dist)
   POST  /api/offer        WebRTC offer -> answer; starts a voice session
-                          body: {sdp, type, pc_id?, restart_pc?, requestData?: {voice?, greet?, reasoning?}}
+                          body: {sdp, type, pc_id?, restart_pc?, requestData?: {voice?, greet?, reasoning?, asr?, llm?}}
   PATCH /api/offer        trickle ICE candidates for an existing peer connection
   GET   /api/status       health and round-trip time of the LLM, ASR and TTS services
   GET   /api/config       voices and defaults, for building client settings UIs
@@ -47,7 +47,7 @@ from pydantic import BaseModel
 
 from choana.config import VOICE_INFO, VOICES, Config
 from choana.core.runtime import HealthRuntime
-from choana.voice.bot import SessionOptions, run_pipeline
+from choana.voice.bot import ASR_BACKENDS, LLM_BACKENDS, SessionOptions, run_pipeline
 
 CFG = Config()
 MAX_SESSIONS = int(os.environ.get("CHOANA_MAX_SESSIONS", "2"))
@@ -75,7 +75,9 @@ app = FastAPI(title="Choana gateway", lifespan=lifespan)
 
 
 async def _session(connection: SmallWebRTCConnection, session_id: str, options: SessionOptions) -> None:
-    sessions[session_id] = {"pc_id": connection.pc_id, "started": time.time(), "voice": options.voice or CFG.voice, "reasoning": options.reasoning}
+    sessions[session_id] = {"pc_id": connection.pc_id, "started": time.time(), "voice": options.voice or CFG.voice, "reasoning": options.reasoning,
+                           "asr": options.asr if options.asr in CFG.asr_backends() else "nemotron",
+                           "llm": options.llm if options.llm in CFG.llm_endpoints() else "lightning"}
     try:
         transport = SmallWebRTCTransport(
             webrtc_connection=connection,
@@ -124,13 +126,22 @@ async def _probe(http: aiohttp.ClientSession, url: str) -> dict:
 async def status():
     timeout = aiohttp.ClientTimeout(total=2)
     async with aiohttp.ClientSession(timeout=timeout) as http:
-        llm, asr, tts = await asyncio.gather(
+        probes = [
             _probe(http, CFG.llm_url.rstrip("/") + "/models"),
             _probe(http, CFG.asr_health_url),
             _probe(http, CFG.tts_url.rstrip("/") + "/health"),
-        )
+        ]
+        names = ["llm", "asr", "tts"]
+        if CFG.voxtral_url:
+            probes.append(_probe(http, CFG.voxtral_health_url))
+            names.append("asr_voxtral")
+        for key, (url, _model) in CFG.llm_endpoints().items():
+            if key != "lightning":
+                probes.append(_probe(http, url.rstrip("/") + "/models"))
+                names.append(f"llm_{key.replace('-', '_')}")
+        services = dict(zip(names, await asyncio.gather(*probes), strict=True))
     return {
-        "services": {"llm": llm, "asr": asr, "tts": tts},
+        "services": services,
         "sessions": {"active": len(sessions), "max": MAX_SESSIONS},
         "llm_model": CFG.llm_model,
     }
@@ -139,7 +150,9 @@ async def status():
 @app.get("/api/config")
 async def config():
     return {"voices": VOICES, "voice_info": VOICE_INFO, "default_voice": CFG.voice, "llm_model": CFG.llm_model, "tts_engine": CFG.tts_engine,
-            "default_reasoning": False}
+            "default_reasoning": False,
+            "asr_backends": {k: ASR_BACKENDS[k] for k in CFG.asr_backends()}, "default_asr": "nemotron",
+            "llm_backends": {k: LLM_BACKENDS[k] for k in CFG.llm_endpoints()}, "default_llm": "lightning"}
 
 
 class ScenarioRequest(BaseModel):

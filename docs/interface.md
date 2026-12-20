@@ -13,10 +13,10 @@ Pipecat publishes RTVI client SDKs for the web (`@pipecat-ai/client-js` with `@p
 
 | Method | Path | Purpose |
 |---|---|---|
-| `POST` | `/api/offer` | WebRTC offer. Body `{sdp, type, pc_id?, restart_pc?, request_data?}` returns `{sdp, type, pc_id}`. A new `pc_id` starts a voice session. `request_data` may hold `{voice, greet, reasoning}`; `reasoning: true` turns model reasoning on (default off). |
+| `POST` | `/api/offer` | WebRTC offer. Body `{sdp, type, pc_id?, restart_pc?, request_data?}` returns `{sdp, type, pc_id}`. A new `pc_id` starts a voice session. `request_data` may hold `{voice, greet, reasoning, asr, llm}`; `reasoning: true` turns model reasoning on (default off); `asr` picks the speech recognizer for the session, `nemotron` (default) or `voxtral` (only if the gateway has `CHOANA_VOXTRAL_URL`; lab F36); `llm` picks the language model, `lightning` (default), `super`, `qwen-flash` or `gemma4` (each only if the gateway has its `CHOANA_LLM_*_URL`; lab F37). |
 | `PATCH` | `/api/offer` | Trickle ICE: `{pc_id, candidates: [{candidate, sdp_mid, sdp_mline_index}]}` |
-| `GET` | `/api/status` | `{services: {llm, asr, tts: {ok, ms, url}}, sessions: {active, max}, llm_model}` |
-| `GET` | `/api/config` | `{voices, voice_info, default_voice, llm_model, tts_engine}`. `voice_info[name]` is `{pitch: "higher"\|"lower", f0_hz}`, measured from the voice; don't infer anything from the names. |
+| `GET` | `/api/status` | `{services: {llm, asr, tts, asr_voxtral?, llm_super?, llm_qwen_flash?, llm_gemma4?: {ok, ms, url}}, sessions: {active, max}, llm_model}`; the optional services only when configured |
+| `GET` | `/api/config` | `{voices, voice_info, default_voice, llm_model, tts_engine, default_reasoning, asr_backends, default_asr, llm_backends, default_llm}`; `asr_backends` and `llm_backends` map the recognizers and language models this gateway offers to a label. `voice_info[name]` is `{pitch: "higher"\|"lower", f0_hz}`, measured from the voice; don't infer anything from the names. |
 | `GET` | `/api/health` | Crew-health snapshot for a crew display: `{crew, profile, now, vitals: [{kind, label, unit, value, age_s, max_age_s, normal, status, device, acquisition}], devices: {id: {label, acquisition, duration_s, pending_s}}, escalations, symptoms, intake, scenario, scenarios}`. `acquisition` is `continuous` (streamed) or `on_demand` (measured when asked). `status` is `normal`, `high`, `low`, `stale`, `missing` or `fault`. Values are the core's own, formatted at the profile's precision. Simulated data. |
 | `POST` | `/api/health/scenario` | `{scenario, stage}` (`beginning`, `developing` or `full`), or `{scenario, elapsed_min}`: switch the simulated scenario. Simulation control only; it cannot edit, delete or acknowledge anything. |
 | `GET` | `/api/health/history?kind=heart_rate&minutes=60` | Readings of one vital, oldest first: `{readings: [{ts, value, quality, source}], normal, critical, unit, acquisition, now}`. A sensor fault has `value: null`. |
@@ -49,8 +49,8 @@ Clients send `ping…` strings about once a second as keepalive, and JSON messag
 
 | `data.type` | Fields | When |
 |---|---|---|
-| `choana-session` | `session_id, voice, voices, llm_model, reasoning, health` | once, after `client-ready`. `health` is true when the mission core is connected. |
-| `choana-latency` | `turn, user_text, vad_stop_ms, stt_final_ms, turn_end_ms, llm_first_ms, tts_first_ms, bot_speaking_ms, interrupted_before_reply, reasoning` | after each turn, when the bot starts speaking. Times are ms after the estimated end of the user's speech, measured on the server. |
+| `choana-session` | `session_id, voice, voices, llm_model, llm, llm_label, reasoning, asr, asr_label, health` | once, after `client-ready`. `health` is true when the mission core is connected. |
+| `choana-latency` | `turn, user_text, vad_stop_ms, stt_final_ms, turn_end_ms, llm_first_ms, tts_first_ms, bot_speaking_ms, interrupted_before_reply, reasoning, asr, llm` | after each turn, when the bot starts speaking. Times are ms after the estimated end of the user's speech, measured on the server. |
 | `choana-voice` | `voice` | after `set-voice` |
 | `choana-reasoning` | `reasoning` | after `set-reasoning` |
 | `choana-readout` | `provenance_id, template_id, text, values, profile_ref, ts` | each **verified readout** from the mission core, just before it is spoken (verbatim, after a two-tone earcon). Clients must render it apart from model speech; the web UI shows it as `VERIFIED`, with its provenance. |

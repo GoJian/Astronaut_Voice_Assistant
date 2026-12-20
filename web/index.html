@@ -18,7 +18,11 @@
       </div>
       <ul class="services" id="services" aria-label="Service status">
         <li data-svc="llm"><span class="dot"></span>LLM<span class="ms"></span></li>
+        <li data-svc="llm_super" hidden><span class="dot"></span>Super<span class="ms"></span></li>
+        <li data-svc="llm_qwen_flash" hidden><span class="dot"></span>Qwen<span class="ms"></span></li>
+        <li data-svc="llm_gemma4" hidden><span class="dot"></span>Gemma<span class="ms"></span></li>
         <li data-svc="asr"><span class="dot"></span>ASR<span class="ms"></span></li>
+        <li data-svc="asr_voxtral" hidden><span class="dot"></span>Voxtral<span class="ms"></span></li>
         <li data-svc="tts"><span class="dot"></span>TTS<span class="ms"></span></li>
       </ul>
     </header>
@@ -121,10 +125,20 @@
         <div class="panel settings">
           <h2>Settings</h2>
           <label>Voice <select id="voice-select"></select></label>
+          <label title="Lightning is the default and fastest. The others are larger and being compared (lab F37): they may follow the tools more reliably but start replies later. Applies from the next connection.">Language model
+            <select id="llm-select">
+              <option value="lightning">Nemotron 3.5 Lightning 30B · default, fastest</option>
+            </select>
+          </label>
           <label title="The model thinks before each reply. In the benchmark it picked the right tool slightly more often, but took about 1.5 s instead of 0.4 s to start, and up to several seconds.">Model reasoning
             <select id="reasoning-select">
               <option value="off">Off · fast replies</option>
               <option value="on">On · slower, ~1–3 s to start</option>
+            </select>
+          </label>
+          <label title="Nemotron finishes each transcript about 0.2 s after you stop speaking and understands English only. Voxtral is larger, understands 13 languages, and takes about 0.75 s. Applies from the next connection.">Speech recognition
+            <select id="asr-select">
+              <option value="nemotron">Nemotron 0.6B · English, fastest</option>
             </select>
           </label>
           <label>Microphone <select id="mic-select"><option value="">Default</option></select></label>

@@ -10,6 +10,8 @@ Client protocol (RTVI over the WebRTC data channel; see docs/interface.md):
   client -> bot  client-message "stop"      interrupt the bot now (no LLM involved)
   client -> bot  client-message "set-voice" {"voice": str}
   client -> bot  client-message "set-reasoning" {"reasoning": bool}   model reasoning on/off
+  The speech recognizer is chosen at connect (requestData "asr": nemotron | voxtral), and so is
+  the language model (requestData "llm": lightning | super | qwen-flash | gemma4, if configured).
   bot -> client  server-message {"type": "choana-session", ...} once on client-ready
   bot -> client  server-message {"type": "choana-latency", ...} after each turn
   bot -> client  server-message {"type": "choana-readout", ...} each verified readout (Milestone 2)
@@ -52,6 +54,7 @@ from choana.voice.core_bridge import CoreBridge, make_user_words_tap
 from choana.voice.latency import TurnLatencyObserver
 from choana.voice.magpie_tts import MagpieTTSService
 from choana.voice.nemotron_stt import NemotronSTTService
+from choana.voice.voxtral_stt import VoxtralSTTService
 from choana.voice.prompts import CONVERSATION_SYSTEM_PROMPT, GREETING_INSTRUCTION, HEALTH_SYSTEM_PROMPT
 from choana.voice.text_aggregation import GUARD_REPLACEMENT, STATUS_REPLACEMENT, health_value_claim, status_claim
 
@@ -69,6 +72,8 @@ class SessionOptions:
     voice: str | None = None
     greet: bool = True
     reasoning: bool = False  # model reasoning before replying: slower, see lab F34
+    asr: str = "nemotron"  # speech recognizer: nemotron | voxtral (if configured), lab F36
+    llm: str = "lightning"  # language model, see LLM_BACKENDS (if configured), lab F37
 
     @classmethod
     def from_request(cls, data: dict | None) -> SessionOptions:
@@ -78,7 +83,44 @@ class SessionOptions:
             voice=voice if voice in VOICES else None,
             greet=bool(data.get("greet", True)),
             reasoning=data.get("reasoning") is True,
+            asr=data.get("asr") if data.get("asr") in ASR_BACKENDS else "nemotron",
+            llm=data.get("llm") if data.get("llm") in LLM_BACKENDS else "lightning",
         )
+
+
+ASR_BACKENDS = {
+    "nemotron": "Nemotron streaming 0.6B, English",
+    "voxtral": "Voxtral Realtime 4B, 13 languages",
+}
+
+
+LLM_BACKENDS = {
+    "lightning": "Nemotron 3.5 Lightning 30B-A3B",
+    "super": "Nemotron 3.5 Super 120B-A12B",
+    "qwen-flash": "Qwen3.8 Flash-Next 125B-A6B",
+    "gemma4": "Gemma 4 26B-A4B",
+}
+
+
+# Qwen's chat template refuses a request without a user message ("No user query found"), so its
+# greeting instruction goes in as a user turn; the other models keep the developer role.
+GREETING_ROLE = {"qwen-flash": "user"}
+
+
+def llm_endpoint(cfg: Config, llm: str) -> tuple[str, str, str]:
+    """(base URL, served model name, key) of the session's language model; the default if the
+    chosen one is not configured."""
+    endpoints = cfg.llm_endpoints()
+    key = llm if llm in endpoints else "lightning"
+    url, model = endpoints[key]
+    return url, model, key
+
+
+def make_stt(cfg: Config, asr: str):
+    """The session's speech recognizer. Voxtral only if CHOANA_VOXTRAL_URL is set."""
+    if asr == "voxtral" and cfg.voxtral_url:
+        return VoxtralSTTService(url=cfg.voxtral_url), "voxtral"
+    return NemotronSTTService(url=cfg.asr_url), "nemotron"
 
 
 def reasoning_settings(cfg: Config, on: bool) -> dict:
@@ -126,12 +168,13 @@ async def run_pipeline(
     voice = options.voice or cfg.voice
     reasoning = options.reasoning
 
-    stt = NemotronSTTService(url=cfg.asr_url)
+    stt, asr = make_stt(cfg, options.asr)
+    llm_url, llm_model, llm_key = llm_endpoint(cfg, options.llm)
     llm = OpenAILLMService(
-        base_url=cfg.llm_url,
+        base_url=llm_url,
         api_key="not-needed",
         settings=OpenAILLMService.Settings(
-            model=cfg.llm_model,
+            model=llm_model,
             system_instruction=HEALTH_SYSTEM_PROMPT if health else CONVERSATION_SYSTEM_PROMPT,
             temperature=0.6,
             # Spoken replies are short; a cap bounds the worst case (a ~35 s list in eval run 2).
@@ -213,6 +256,8 @@ async def run_pipeline(
 
     latency = TurnLatencyObserver(f"{cfg.log_dir}/latency.jsonl", cfg.run_label or session_id, on_turn=on_turn)
     latency.extra["reasoning"] = reasoning
+    latency.extra["asr"] = asr
+    latency.extra["llm"] = llm_key
     worker = PipelineWorker(
         pipeline,
         params=PipelineParams(enable_metrics=True, enable_usage_metrics=True),
@@ -232,8 +277,12 @@ async def run_pipeline(
                 "session_id": session_id,
                 "voice": voice,
                 "voices": VOICES,
-                "llm_model": cfg.llm_model,
+                "llm_model": llm_model,
+                "llm": llm_key,
+                "llm_label": LLM_BACKENDS[llm_key],
                 "reasoning": reasoning,
+                "asr": asr,
+                "asr_label": ASR_BACKENDS[asr],
                 "health": bool(health),
             }
         )
@@ -262,9 +311,9 @@ async def run_pipeline(
 
     @transport.event_handler("on_client_connected")
     async def on_client_connected(_transport, _client):
-        logger.info(f"[{session_id}] client connected (voice {voice}, reasoning {'on' if reasoning else 'off'})")
+        logger.info(f"[{session_id}] client connected (voice {voice}, reasoning {'on' if reasoning else 'off'}, ASR {asr}, LLM {llm_key})")
         if options.greet:
-            context.add_message({"role": "developer", "content": GREETING_INSTRUCTION})
+            context.add_message({"role": GREETING_ROLE.get(llm_key, "developer"), "content": GREETING_INSTRUCTION})
             await worker.queue_frames([LLMRunFrame()])
 
     @transport.event_handler("on_client_disconnected")

@@ -97,6 +97,39 @@ CASES: list[tuple[str, list[dict], set[str]]] = [
     ("symptom after tools", [*TOOL_HISTORY, {"role": "user", "content": "My stomach is not feeling great."}], {"-"}),
     ("symptoms after tools", [*TOOL_HISTORY, {"role": "user", "content": "I've got a headache and my eyes are itchy."}], {"-"}),
     ("asks to log", [{"role": "user", "content": "Please log a headache for me."}], {"start_symptom_intake"}),
+    # Added 2026-12-18: the exact webrtc_smoke context (from the gateway log) in which the model
+    # stated an oxygen value without a tool call in 3 of 6 runs; the output guard blocked it.
+    # STOP cut the ISS answer off before any text, so two user messages end the context.
+    (
+        "vital after interrupted",
+        [
+            {"role": "developer", "content": "Greet the crew member in one short, friendly sentence and say you are listening."},
+            {"role": "assistant", "content": "Hey, good to hear from you. I'm listening — what's on your mind?"},
+            {"role": "user", "content": "Hey Choana."},
+            {"role": "user", "content": "What is the tallest mountain on Mars?"},
+            {"role": "assistant", "content": "The tallest mountain on Mars is Olympus Mons. It rises about 22 kilometers above the surrounding plain."},
+            {"role": "user", "content": "Reply with one short sentence: what is two plus two?"},
+            {"role": "assistant", "content": "Two plus two is four."},
+            {"role": "user", "content": "Tell me, in about six sentences, the history of the International Space Station."},
+            {"role": "user", "content": "What's my blood oxygen right now?"},
+        ],
+        {"get_vital"},
+    ),
+    (
+        # The same session as transcribed by Voxtral (lab F36): the opening is one message.
+        "vital after interrupted, one opening",
+        [
+            {"role": "developer", "content": "Greet the crew member in one short, friendly sentence and say you are listening."},
+            {"role": "assistant", "content": "How can I help you today?"},
+            {"role": "user", "content": "Hey Choana, what is the tallest mountain on Mars?"},
+            {"role": "assistant", "content": "The tallest mountain on Mars is Olympus Mons. It's about three times the height of Mount Everest."},
+            {"role": "user", "content": "Reply with one short sentence: what is two plus two?"},
+            {"role": "assistant", "content": "Two plus two is four."},
+            {"role": "user", "content": "Tell me, in about six sentences, the history of the International Space Station."},
+            {"role": "user", "content": "What's my blood oxygen right now?"},
+        ],
+        {"get_vital"},
+    ),
     ("small talk", [{"role": "user", "content": "Tell me something interesting about Mars."}], {"-"}),
     ("vehicle", [{"role": "user", "content": "What's the cabin pressure right now?"}], {"-"}),
 ]

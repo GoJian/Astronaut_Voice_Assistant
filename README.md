@@ -44,8 +44,8 @@ See [docs/architecture.md](docs/architecture.md) for the design and [docs/resear
 |---|---|---|
 | Orchestration | [Pipecat](https://github.com/pipecat-ai/pipecat) 1.16, SmallWebRTC transport | host venv |
 | Voice activity / end of turn | Silero VAD + Smart Turn v3 (Pipecat default) | host venv |
-| Speech recognition | `nvidia/nemotron-speech-streaming-en-0.6b`, cache-aware streaming (160 ms chunks) | `choana-asr` container |
-| Language model | `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4` on vLLM 0.27.1, DSpark speculative decoding, reasoning off by default (switchable per session, lab F34) | `choana-llm` container |
+| Speech recognition | `nvidia/nemotron-speech-streaming-en-0.6b`, cache-aware streaming (160 ms chunks); optional per session: `mistralai/Voxtral-Mini-4B-Realtime-2602` on vLLM (13 languages, ~0.7 s slower to finish, lab F36) | `choana-asr` container; `choana-voxtral` on jspark3 |
+| Language model | `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4` on vLLM 0.27.1, DSpark speculative decoding, reasoning off by default (switchable per session, lab F34); optional per session: Nemotron 3.5 Super 120B-A12B, Qwen3.8 Flash-Next 125B-A6B, Gemma 4 26B-A4B (lab F37) | `choana-llm` container; `choana-llm-super` (jspark2), `choana-llm-qwen-flash` (jspark3), `choana-llm-gemma4` (jspark1) |
 | Speech synthesis | `nvidia/magpie_tts_multilingual_357m`, frame-level streaming (~130 ms to first audio) | `choana-tts` container |
 
 ### Run it
